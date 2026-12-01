@@ -9,7 +9,7 @@ function createPublicationEligibility({config,metadata,store,assertConnection}={
  if(!require('./transportConfig').isConfiguration(config)||config.rollout!=='public-commercial-v1'||typeof assertConnection!=='function')
   deny('PAYSTACK_ELIGIBILITY_CONFIGURATION_REQUIRED');
  return {enabled:()=>true,async provision(db,{subjectId,scholarId,offeringId,actor}){
-  config.assertProvisioning();config.assertScope(subjectId,scholarId);
+  config.assertScope(subjectId,scholarId);
   await assertConnection(db);
   // The caller owns the course transaction; never acquire another connection,
   // commit, use a provider or infer zero from a partial/read-replica census.
@@ -20,6 +20,7 @@ function createPublicationEligibility({config,metadata,store,assertConnection}={
    JOIN countries c ON c.id=u.country_id WHERE s.id=? FOR SHARE NOWAIT`,[subjectId]);
   if(countries.length!==1)deny('PAYSTACK_ELIGIBILITY_CONTEXT_REQUIRED');
   if(countries[0].code!=='NG')return {provider:countries[0].code==='FI'?'stripe':null,provisioned:false};
+  config.assertProvisioning();
   // Provisioning is allowed with commerce OFF, but only for the installed release.
   const [control]=await q('SELECT release_digest,enabled,revision FROM paystack_ng_commercial_controls WHERE id=1 FOR SHARE NOWAIT');
   if(control.length!==1||control[0].release_digest!==config.releaseDigest||![0,1].includes(n(control[0].enabled))||n(control[0].revision)<1)

@@ -36,9 +36,10 @@ function createRouter({service,auth,origins,staffGuard=(req,res)=>res.sendStatus
 function productionRouter(){
  let runtime,busy=false;
  const env=process.env;
+ const enabledAtStartup=env.PAYSTACK_NG_BANK_DETAILS==='enabled';
  const origins=(env.ALLOWED_ORIGINS||env.FRONTEND_URL||'https://myuniclips.com').split(',').map(v=>v.trim());
  const service=()=>{
-  if(env.PAYSTACK_NG_BANK_DETAILS!=='enabled')return null;
+  if(!enabledAtStartup||env.PAYSTACK_NG_BANK_DETAILS!=='enabled')return null;
   if(!runtime){
    runtime=require('../services/scholarBank/runtime').createRuntime({pool:require('../config/db').pool,env});
    const timer=setInterval(async()=>{
