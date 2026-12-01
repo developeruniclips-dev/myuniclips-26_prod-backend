@@ -69,4 +69,6 @@ videoRoutes.delete(
   ops.legacyReview('videos','reject')
 );
 
+const {wrap:learningWrap}=require('../middleware/learningTraffic');
+for(const layer of videoRoutes.stack)if(layer.route&&['/watch/:id','/courses/:subjectId/:scholarId','/learning-catalogue'].includes(layer.route.path))for(const handler of layer.route.stack)handler.handle=learningWrap(handler.handle);
 module.exports = videoRoutes;

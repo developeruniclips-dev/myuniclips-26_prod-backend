@@ -12,6 +12,9 @@ const sessionTimeoutMiddleware=async(req,res,next)=>{
    await pool.query('UPDATE users SET refresh_token=NULL,refresh_token_expires=NULL WHERE id=? AND refresh_token=?',[user.id,user.refresh_token]);
    return res.status(401).json({message:'Session expired due to inactivity. Please sign in again.',sessionExpired:true,code:'SESSION_TIMEOUT'});
   }
+  // Learning still checks current credentials/revocation on every request.
+  // Coalesce only idle-clock writes; financial/authentication routes are unchanged.
+  if(req.learningTraffic&&Number(user.idle_seconds)<30)return next();
   const[updated]=await pool.query('UPDATE users SET last_activity=NOW() WHERE id=? AND refresh_token=? AND refresh_token_expires>NOW()',[user.id,user.refresh_token]);
   if(updated.affectedRows!==1)return res.status(401).json({message:'Session is no longer valid',code:'SESSION_REVOKED'});
   next();

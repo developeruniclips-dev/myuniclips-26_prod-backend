@@ -19,7 +19,14 @@ function createCheckoutService({config,ledgerStore,pool,writerPolicy,transport,t
  }
  return {
   enabled:true,budget,
-  quote:(s,c,buyer)=>budget.run(buyer??null,async()=>{if(config.environment==='live'&&Number(buyer)!==config.pilot.buyerId)return {checkoutEnabled:false,checkoutMode:'live',unavailableCode:'PAYSTACK_LIVE_PILOT_ONLY'};await inspect(s,c);return {checkoutEnabled:true,checkoutMode:config.environment,...(config.environment==='live'?{rollout:'owner-live-pilot-v1'}:{}),unavailableCode:null};}),
+  quote:(s,c,buyer)=>budget.run(buyer??null,async()=>{
+   if(config.environment==='live'&&config.rollout!=='public-commercial-v1'&&Number(buyer)!==config.pilot.buyerId)
+    return {checkoutEnabled:false,checkoutMode:'live',unavailableCode:'PAYSTACK_LIVE_PILOT_ONLY'};
+   if(config.rollout==='public-commercial-v1'&&(!Number.isSafeInteger(Number(buyer))||Number(buyer)<1))
+    return {checkoutEnabled:false,checkoutMode:'live',unavailableCode:'PAYSTACK_AUTHENTICATION_REQUIRED'};
+   await inspect(s,c);return {checkoutEnabled:true,checkoutMode:config.environment,
+    ...(config.environment==='live'?{rollout:config.rollout||'owner-live-pilot-v1'}:{}),unavailableCode:null};
+  }),
   checkout:input=>budget.run(input.buyerId,async()=>{
    config.assertScope?.(input.subjectId,input.scholarId,input.buyerId);
    await inspect(input.subjectId,input.scholarId);
@@ -27,7 +34,7 @@ function createCheckoutService({config,ledgerStore,pool,writerPolicy,transport,t
    const attempt=await transportStore.beginInitialization(o);
    if(attempt.fulfilled)return transportStore.status(o.id,input.buyerId);
    if(!attempt.started){const r=attempt.record;return {orderId:o.id,provider:'paystack',state:r.state==='ready'&&!r.review_code?'ready':'pending',url:r.state==='ready'&&!r.review_code?checkoutUrl(r.checkout_url):null};}
-   let result;
+   let result;await writerPolicy.assertSafe();
    try{result=await provider.initialize(o,attempt.email);}
    catch{await transportStore.finishInitialization(o,null);return {orderId:o.id,provider:'paystack',state:'pending',url:null};}
    // If this commit is ambiguous, a retry reads the durable marker; no new POST.

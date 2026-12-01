@@ -9,7 +9,7 @@ function createReadBudget({global=8,perUser=2}={}){
   try{return await work();}finally{active--;if(key){const n=users.get(key)-1;if(n)users.set(key,n);else users.delete(key);}}
  },status:()=>({active,trackedUsers:users.size})};
 }
-const catalogueReads=createReadBudget(),libraryReads=createReadBudget({global:4,perUser:2});
+const catalogueReads=createReadBudget(),libraryReads=createReadBudget({global:6,perUser:2});
 async function mapBounded(items,limit,work){
  const results=new Array(items.length);let cursor=0,failed=false;
  const settled=await Promise.allSettled(Array.from({length:Math.min(limit,items.length)},async()=>{

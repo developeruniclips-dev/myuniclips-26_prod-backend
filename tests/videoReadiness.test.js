@@ -15,3 +15,13 @@ test('provider failures, timeout, rate-limit and invalid URI fail closed without
 test('readiness traffic budget cannot bypass policy or create unbounded reads',async()=>{
  const adapter=syntheticVimeo(),s=createVideoReadiness(adapter,{maxReads:1});assert.equal((await s.read('https://vimeo.com/123')).state,'READY');assert.equal((await s.read('https://vimeo.com/124')).state,'UNKNOWN');assert.equal(adapter.calls.length,3);
 });
+
+test('a campus batch verifies fresh policy after collection and never reuses its completed READY result',async()=>{
+ const adapter=syntheticVimeo(),s=createVideoReadiness(adapter,{batchMs:20});
+ const wave=Array.from({length:500},()=>s.read('https://vimeo.com/123',{fresh:true}));
+ assert.equal(adapter.calls.length,0,'Provider read starts after collecting concurrent requests');
+ assert((await Promise.all(wave)).every(x=>x.policyVerified));assert.equal(adapter.calls.length,3);
+ adapter.asset(123).privacy.view='anybody';
+ assert.equal((await s.read('https://vimeo.com/123',{fresh:true})).policyVerified,false);
+ assert.equal(adapter.calls.length,6);
+});

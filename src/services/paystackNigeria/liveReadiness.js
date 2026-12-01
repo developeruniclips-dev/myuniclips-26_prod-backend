@@ -1,12 +1,11 @@
 'use strict';
 const {settings,deny,hash}=require('./liveConfiguration');
-function guardedPool({pool,env,readCA,buildPoolConfig=require('../../config/databaseTls').buildPoolConfig}={}){
- const expected=settings(env),tls=buildPoolConfig(env,readCA);
+function guardedPool({pool,env,readCA,settings:readSettings=settings,buildPoolConfig=require('../../config/databaseTls').buildPoolConfig}={}){
+ const expected=readSettings(env),tls=buildPoolConfig(env,readCA);
  if(tls.ssl?.rejectUnauthorized!==true||tls.ssl?.verifyIdentity!==true)deny('DB_TLS_REQUIRED');
  const escape=value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
  const literal=escape(expected.name),escaped=escape(expected.name.replaceAll('_','\\_'));
- async function getConnection(){
-  const c=await pool.getConnection();
+ async function assertConnection(c){
   try{
    await c.query({sql:"SET SESSION time_zone = '+00:00'",timeout:5000});
    const [[r]]=await c.query({sql:'SELECT DATABASE() AS db,CURRENT_USER() AS account,CURRENT_ROLE() AS effective_role,@@GLOBAL.partial_revokes AS partial_revokes',timeout:5000});
@@ -26,8 +25,9 @@ function guardedPool({pool,env,readCA,buildPoolConfig=require('../../config/data
    return c;
   }catch(e){c.destroy();throw e;}
  }
+ const getConnection=async()=>assertConnection(await pool.getConnection());
  const query=async(sql,args)=>{const c=await getConnection();try{return await c.query(sql,args);}finally{c.release();}};
- return {getConnection,query};
+ return {getConnection,query,assertConnection};
 }
 async function metadata(pool){
  const m=await require('../../sandbox/bootstrap').metadata(pool);

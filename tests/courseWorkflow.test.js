@@ -28,6 +28,8 @@ test.before(async()=>{
  'CREATE TABLE subject_purchases(id INT PRIMARY KEY,buyer_user_id INT,subject_id INT,scholar_id INT,created_at DATETIME,renewed_at DATETIME,access_expires_at DATETIME,is_access_active TINYINT)',
  'CREATE TABLE admin_activity_log(id INT AUTO_INCREMENT PRIMARY KEY,user_id INT,action VARCHAR(100),target_type VARCHAR(50),target_id INT,details JSON,created_at DATETIME DEFAULT CURRENT_TIMESTAMP)'
  ])await actual.query(sql);
+ await actual.query('CREATE TABLE video_progress(id INT AUTO_INCREMENT PRIMARY KEY,user_id INT NOT NULL,video_id INT NOT NULL,progress_seconds INT NOT NULL DEFAULT 0,watched TINYINT NOT NULL DEFAULT 0,watched_at DATETIME NULL,UNIQUE KEY user_video(user_id,video_id)) ENGINE=InnoDB');
+ for(const sql of require('../src/services/learningProgress').statements)await actual.query(sql);
  await actual.query("INSERT INTO roles VALUES(1,'Learner'),(2,'Admin'),(3,'SuperAdmin'),(4,'Scholar')");for(const id of [1,3,4,7,8]){await actual.query("INSERT INTO users VALUES(?, 'SYNTHETIC_HASH',?,DATE_ADD(NOW(),INTERVAL 1 DAY),NOW(),NULL,0,NULL,'Synthetic','User')",[id,'sha256:'+'1'.repeat(64)]);await actual.query('INSERT INTO user_roles VALUES(?,?)',[id,id===3?2:id===4?3:id>=7?4:1]);}
  await actual.query("INSERT INTO subjects VALUES(10,'Synthetic course',6),(20,'Other course',6)");await actual.query('INSERT INTO scholar_profile VALUES(7,1),(8,1)');await actual.query('INSERT INTO scholar_subjects VALUES(1,10,7,1),(2,20,8,1)');
  await actual.query('CREATE TABLE countries(id INT PRIMARY KEY,code CHAR(2))');await actual.query("INSERT INTO countries VALUES(1,'FI')");
@@ -41,6 +43,18 @@ test.before(async()=>{
  const app=express();app.use(express.json());app.use('/videos',require('../src/routes/videoRoutes'));app.use('/operations',require('../src/routes/operationsRoutes'));server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));base='http://127.0.0.1:'+server.address().port;
 });
 test.after(async()=>{if(server)await new Promise(r=>server.close(r));if(actual)await actual.end();});
+test('500 public catalogue openings coalesce, while later hiding and private entitlements stay fresh',async()=>{
+ await submit();await publish();
+ const openings=await Promise.all(Array.from({length:500},()=>http('/videos/all-videos?limit=100',0)));
+ assert(openings.every(r=>r.status===200&&r.body.videos.length===2));
+ assert(openings.every(r=>r.body.videos.every(v=>!Object.hasOwn(v,'video_url')&&!Object.hasOwn(v,'player_url'))));
+ await actual.query('INSERT INTO subject_purchases(id,buyer_user_id,subject_id,scholar_id,created_at,access_expires_at,is_access_active) VALUES(1,1,10,7,NOW(),DATE_ADD(NOW(),INTERVAL 5 MONTH),1)');
+ const purchase=(await actual.query('SELECT * FROM subject_purchases'))[0];await visibility(4,true);
+ assert.equal((await http('/videos/all-videos?limit=100',0)).body.videos.length,0);
+ const [buyer,nonbuyer]=await Promise.all([http('/videos/learning-catalogue?limit=100',1),http('/videos/learning-catalogue?limit=100',8)]);
+ assert.equal(buyer.status,200);assert.equal(buyer.body.videos.length,2);assert.equal(nonbuyer.status,200);assert.equal(nonbuyer.body.videos.length,0);
+ assert.deepEqual((await actual.query('SELECT * FROM subject_purchases'))[0],purchase);
+});
 test.beforeEach(async()=>{providerState='READY';providerMode={};providerAdapter.assets.clear();blockReady=false;releaseReady=null;failAudit=false;queries=[];providerReads=0;await actual.query('DELETE FROM user_roles WHERE user_id=7');await actual.query('INSERT INTO user_roles VALUES(7,4)');await actual.query('DELETE FROM course_workflow_uploads');await actual.query('DELETE FROM admin_activity_log');await actual.query('DELETE FROM course_visibility');await actual.query('DELETE FROM videos');await actual.query('DELETE FROM subject_purchases');await actual.query("UPDATE course_workflows SET state='DRAFT',revision=0,legacy_published=0,feedback=NULL");await actual.query('UPDATE scholar_subjects SET approved=1');await actual.query('UPDATE scholar_profile SET approved=1');await actual.query("INSERT INTO videos(id,subject_id,scholar_user_id,sequence_index,approved,is_free,title,description,price,video_url) VALUES(101,10,7,1,0,1,'First','Synthetic',0,'https://vimeo.com/900101'),(102,10,7,2,0,0,'Second','Synthetic',1.25,'https://vimeo.com/900102')");});
 test('new empty course is Draft; staff see Draft uploads before submission without publication',async()=>{assert.equal((await state()).state,'DRAFT');for(const id of [3,4]){const r=await http('/operations/course-workflows',id);assert.equal(r.status,200);assert.equal(r.body.rows[0].state,'DRAFT');assert.equal(r.body.rows[0].lesson_count,2);assert.equal((await http('/operations/course-workflows/1',id)).body.videos.length,2);}assert.equal((await http('/videos/101',1)).status,404);});
 

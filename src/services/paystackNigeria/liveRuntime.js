@@ -1,7 +1,7 @@
 'use strict';
 // Optional production composition. Absent PAYSTACK_NG_MODE=live this is inert.
 const crypto=require('node:crypto'),L=require('./liveConfiguration');
-const safeCodes=new Set(('PAYSTACK_LIVE_ISOLATION_REQUIRED PAYSTACK_ENVIRONMENT_CONFLICT PAYSTACK_CONTROL_INVALID PAYSTACK_LIVE_DATABASE_REQUIRED PAYSTACK_LIVE_ORIGIN_REQUIRED PAYSTACK_LIVE_OWNER_KEY_REQUIRED PAYSTACK_LIVE_DATABASE_IDENTITY_MISMATCH PAYSTACK_LIVE_DATABASE_GRANTS_UNSAFE PAYSTACK_LIVE_SANDBOX_DATABASE_FORBIDDEN PAYSTACK_LIVE_SCHEMA_REQUIRED SCHEMA_VERIFICATION_REQUIRED DB_SSL_INVALID DB_TLS_REQUIRED DB_TLS_HOSTNAME_REQUIRED DB_TLS_CA_REQUIRED DB_TLS_CA_UNREADABLE DB_TLS_CA_INVALID DB_TLS_NOT_NEGOTIATED ER_ACCESS_DENIED_ERROR ER_NO_SUCH_TABLE').split(' '));
+const safeCodes=new Set(('PAYSTACK_COMMERCIAL_CONFIGURATION_REQUIRED PAYSTACK_COMMERCIAL_SWITCH_REQUIRED PAYSTACK_COMMERCIAL_RELEASE_REQUIRED PAYSTACK_COMMERCIAL_SETTLEMENT_REQUIRED PAYSTACK_COMMERCIAL_SCHEMA_REQUIRED PAYSTACK_COMMERCIAL_NOT_READY PAYSTACK_LIVE_ISOLATION_REQUIRED PAYSTACK_ENVIRONMENT_CONFLICT PAYSTACK_CONTROL_INVALID PAYSTACK_LIVE_DATABASE_REQUIRED PAYSTACK_LIVE_ORIGIN_REQUIRED PAYSTACK_LIVE_OWNER_KEY_REQUIRED PAYSTACK_LIVE_DATABASE_IDENTITY_MISMATCH PAYSTACK_LIVE_DATABASE_GRANTS_UNSAFE PAYSTACK_LIVE_SANDBOX_DATABASE_FORBIDDEN PAYSTACK_LIVE_SCHEMA_REQUIRED SCHEMA_VERIFICATION_REQUIRED DB_SSL_INVALID DB_TLS_REQUIRED DB_TLS_HOSTNAME_REQUIRED DB_TLS_CA_REQUIRED DB_TLS_CA_UNREADABLE DB_TLS_CA_INVALID DB_TLS_NOT_NEGOTIATED ER_ACCESS_DENIED_ERROR ER_NO_SUCH_TABLE').split(' '));
 const safeCode=e=>safeCodes.has(e?.code)?e.code:'PAYSTACK_LIVE_NOT_READY';
 function createControl({env,pool,now=Date.now,collectMetadata=require('./liveReadiness').metadata,wrapPool=require('./liveReadiness').guardedPool,sourceDigest=require('../../sandbox/isolation').sourceDigest}={}){
  L.settings(env);
@@ -18,6 +18,19 @@ function createControl({env,pool,now=Date.now,collectMetadata=require('./liveRea
 }
 function mount(app,{env=process.env,pool}={}){
  if(env.PAYSTACK_NG_MODE!=='live')return {initialize:async()=>undefined,runtime:()=>({enabled:false})};
+ if(env.PAYSTACK_NG_APPROVAL_MODE==='public-commercial-v1'){
+  let commercial;
+  return {async initialize(){
+   if(commercial)L.deny('PAYSTACK_COMMERCIAL_CONFIGURATION_REQUIRED');
+   const candidate=require('./commercialRuntime').createControl({env,pool});
+   await candidate.initialize();commercial=candidate;
+   const finance=commercial.finance();if(finance){const timer=setInterval(()=>finance.maintenance().catch(()=>{}),30000);timer.unref();}
+   const payouts=commercial.payouts();if(payouts){const timer=setInterval(()=>payouts.maintenance().catch(()=>{}),30000);timer.unref();}
+  },runtime(){if(!commercial)L.deny('PAYSTACK_COMMERCIAL_NOT_READY');return commercial.runtime();},
+  publication(){if(!commercial)L.deny('PAYSTACK_COMMERCIAL_NOT_READY');return commercial.publication();},
+  payouts(){if(!commercial)L.deny('PAYSTACK_COMMERCIAL_NOT_READY');return commercial.payouts();},
+  finance(){if(!commercial)L.deny('PAYSTACK_COMMERCIAL_NOT_READY');return commercial.finance();}};
+ }
  // Defer validation to the awaited startup path so failures use safe diagnostics.
  let control;
  const {authMiddleware}=require('../../middleware/auth'),{authorizeRoles}=require('../../middleware/roles');

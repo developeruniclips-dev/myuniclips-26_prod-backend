@@ -17,6 +17,8 @@ const twoFactorRoutes = require('./twoFactorRoutes');
 const routes = Router();
 routes.use('/course-payments',require('./coursePaymentRoutes'));
 routes.use('/scholar-payout-details',require('./scholarBankRoutes').productionRouter());
+routes.use('/nigeria-payouts',require('./nigeriaPayoutRoutes').productionRouter());
+routes.use('/nigeria-finance',require('./nigeriaFinanceRoutes').productionRouter());
 
 routes.use("/users", userRoutes);
 routes.use("/auth", authRouter);

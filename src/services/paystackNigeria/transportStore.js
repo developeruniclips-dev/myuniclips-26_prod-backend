@@ -1,12 +1,12 @@
 'use strict';
 const {randomUUID}=require('node:crypto'),{digest,fail,isConfiguration}=require('./transportConfig');
-function createTransportStore({pool,config}={}){
+function createTransportStore({pool,config,transactionGuard}={}){
  if(!isConfiguration(config)||!['test','live'].includes(config.environment))fail('PAYSTACK_CONFIGURATION_UNVERIFIED');
  const environment=config.environment;
  const query=(db,sql,args=[])=>db.query({sql,timeout:10000},args);
  async function transaction(work){
   const db=await pool.getConnection();let started=false,destroyed=false,setup=false;
-  try{const [[zone]]=await query(db,'SELECT @@session.time_zone AS zone');if(!['UTC','+00:00'].includes(zone.zone))fail('UTC_SESSION_REQUIRED');setup=true;await query(db,'SET TRANSACTION ISOLATION LEVEL READ COMMITTED');await db.beginTransaction();setup=false;started=true;const result=await work(db);await db.commit();started=false;return result;}
+  try{const [[zone]]=await query(db,'SELECT @@session.time_zone AS zone');if(!['UTC','+00:00'].includes(zone.zone))fail('UTC_SESSION_REQUIRED');setup=true;await query(db,'SET TRANSACTION ISOLATION LEVEL READ COMMITTED');await db.beginTransaction();setup=false;started=true;if(transactionGuard)await transactionGuard(db);const result=await work(db);await db.commit();started=false;return result;}
   catch(e){if(started)try{await db.rollback();}catch{destroyed=true;db.destroy();fail('PAYSTACK_TRANSACTION_UNCERTAIN');}if(setup||e.code==='PROTOCOL_SEQUENCE_TIMEOUT'){destroyed=true;db.destroy();}if(['ER_LOCK_NOWAIT','ER_LOCK_DEADLOCK','ER_LOCK_WAIT_TIMEOUT'].includes(e.code))fail('PAYSTACK_BUSY');throw e;}
   finally{if(!destroyed)db.release();}
  }
@@ -21,7 +21,7 @@ function createTransportStore({pool,config}={}){
    return {started:true,email:user.email};
   });},
   async finishInitialization(o,result){return transaction(async db=>{await order(db,o.id,o.buyerId);const r=await checkout(db,o.id);if(!r||r.state!=='initializing')fail('PAYSTACK_INITIALIZATION_UNCERTAIN');await query(db,"UPDATE paystack_ng_checkouts SET state=?,checkout_url=?,initialization_digest=? WHERE order_id=?",[result?'ready':'uncertain',result?.url||null,result?.digest||null,o.id]);});},
-  async assertEligible(o){return transaction(async db=>{await order(db,o.id,o.buyerId);const r=await checkout(db,o.id);if(!r||r.review_code||r.credential_digest!==config.credentialDigest)fail('PAYSTACK_PAYMENT_REVIEW_REQUIRED');return {emailDigest:r.email_digest};});},
+  async assertEligible(o){return transaction(async db=>{await require('../nigeriaFinance/effects').assertClear(db,o.id);await order(db,o.id,o.buyerId);const r=await checkout(db,o.id);if(!r||r.review_code||r.credential_digest!==config.credentialDigest)fail('PAYSTACK_PAYMENT_REVIEW_REQUIRED');return {emailDigest:r.email_digest};});},
   async recordVerification(o,v){return transaction(async db=>{
    await order(db,o.id,o.buyerId);const r=await checkout(db,o.id);if(!r)fail('PAYSTACK_INITIALIZATION_REQUIRED');
    const [prior]=await query(db,"SELECT provider_transaction_id FROM paystack_ng_verifications WHERE order_id=? AND state='verified' LIMIT 1",[o.id]);

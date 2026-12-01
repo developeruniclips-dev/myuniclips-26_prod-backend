@@ -19,10 +19,11 @@ function signedIdentity(req, purpose = 'access') {
     : typeof header === 'string' && /^Bearer ([^\s]+)$/i.exec(header)?.[1];
   if (typeof token !== 'string' || token.length > 4096 || !process.env.JWT_SECRET) return null;
   try {
-    const value = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    const value = require('../utils/accessTokens').verify(token);
     if (value.purpose !== purpose || !Number.isSafeInteger(value.id) || value.id < 1) return null;
     if (purpose === 'access' && !/^[a-f0-9]{64}$/.test(value.session || '')) return null;
     if (purpose === 'second-factor' && (!/^[a-f0-9]{64}$/.test(value.binding || '') || !/^[a-f0-9]{64}$/.test(value.jti || ''))) return null;
+    if(purpose==='access')require('../utils/accessTokens').remember(req,token,value);
     return 'account:' + value.id;
   } catch { return null; }
 }

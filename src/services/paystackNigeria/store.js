@@ -19,7 +19,7 @@ const orderRow = row => row && ({ id: row.id, buyerId: number(row.buyer_id), sub
     createdAt: number(row.created_epoch) * 1000 });
 const orderColumns = '*,UNIX_TIMESTAMP(created_at) AS created_epoch';
 function limited(rows) { if (rows.length > MAX_BASELINE) fail('BASELINE_REVIEW_REQUIRED'); return rows; }
-function createMysqlStore({ pool, resolveHistoricalSales, schemaMetadata } = {}) {
+function createMysqlStore({ pool, resolveHistoricalSales, schemaMetadata, transactionGuard, commercialEligibility=false } = {}) {
     if (!pool || typeof pool.getConnection !== 'function' || typeof resolveHistoricalSales !== 'function') fail('STORE_DEPENDENCIES_REQUIRED');
     const compatibility = requireSchema(schemaMetadata);
     function transactionApi(db) {
@@ -41,7 +41,10 @@ function createMysqlStore({ pool, resolveHistoricalSales, schemaMetadata } = {})
                     AND n.approved=1 AND c.code='NG' AND (SELECT COUNT(*) FROM countries cc WHERE cc.code=c.code)=1 AND sp.degree=s.degree_programmes
                     AND (sp.university COLLATE utf8mb4_general_ci=u.name COLLATE utf8mb4_general_ci
                         OR sp.university COLLATE utf8mb4_general_ci=CONCAT(u.name,' (',u.short_name,')') COLLATE utf8mb4_general_ci)
-                    AND EXISTS (SELECT 1 FROM videos v WHERE v.subject_id=s.id AND v.scholar_user_id=n.scholar_id AND v.approved=1)`,
+                    AND EXISTS (SELECT 1 FROM videos v WHERE v.subject_id=s.id AND v.scholar_user_id=n.scholar_id AND v.approved=1)
+                    ${commercialEligibility?`AND (ss.degree IS NULL OR ss.degree=s.degree_programmes)
+                    AND EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=n.scholar_id AND r.name='Scholar')
+                    AND NOT EXISTS(SELECT 1 FROM videos v WHERE v.subject_id=s.id AND v.scholar_user_id=n.scholar_id AND COALESCE(v.approved,0)<>1)`:''}`,
                 [subjectId, scholarId, merchantAccount, environment]);
                 if (rows.length !== 1) fail('OFFERING_UNAVAILABLE');
                 return { currency: rows[0].currency, totalMinor: number(rows[0].total_minor),publicHidden:Number(rows[0].public_hidden)===1,
@@ -144,6 +147,7 @@ function createMysqlStore({ pool, resolveHistoricalSales, schemaMetadata } = {})
             },
             async evidence(orderId) { const [rows] = await query('SELECT provider_transaction_id AS transactionId,reference FROM paystack_ng_transactions WHERE order_id=?', [orderId]); return rows[0]; },
             async transportGuard(o,e){
+                await require('../nigeriaFinance/effects').assertClear(db,o.id);
                 const [rows]=await query('SELECT * FROM paystack_ng_checkouts WHERE order_id=? FOR UPDATE NOWAIT',[o.id]);
                 if(rows.length!==1||rows[0].review_code||rows[0].merchant_account!==o.merchantAccount||rows[0].environment!==o.environment)fail('PAYSTACK_PAYMENT_REVIEW_REQUIRED');
                 const [proof]=await query("SELECT id FROM paystack_ng_verifications WHERE order_id=? AND state='verified' AND provider_transaction_id=? AND response_digest=? AND credential_digest=? LIMIT 1",[o.id,e.transactionId,e.evidenceDigest,rows[0].credential_digest]);
@@ -173,6 +177,16 @@ function createMysqlStore({ pool, resolveHistoricalSales, schemaMetadata } = {})
         };
     }
     return {
+        // Called only inside the publication transaction after the subject lock.
+        // Reuse the same complete census and ledger invariants as fulfilment.
+        async verifyLifetime(db,scope) {
+            const tx=transactionApi(db),purchases=await tx.sales(scope.subjectId,scope.scholarId);
+            const ownAllocations=await tx.allocations(scope.subjectId,scope.scholarId),own=new Set(ownAllocations.map(r=>r.purchaseId));
+            const historicalProofs=await tx.historicalProofs(purchases.filter(p=>!own.has(p.id)),scope);
+            const locked=await tx.lifetimeSnapshot(scope.subjectId,scope.scholarId);
+            return {baseline:require('./baseline').lifetimeBaseline({purchases,ownAllocations,historicalProofs,...locked}),
+                purchases,ownAllocations,...locked};
+        },
         async readOrder(id) {
             const db = await pool.getConnection();
             try {
@@ -193,6 +207,7 @@ function createMysqlStore({ pool, resolveHistoricalSales, schemaMetadata } = {})
                 isolationPending = true;
                 await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
                 await db.beginTransaction(); started = true; isolationPending = false;
+                if (transactionGuard) await transactionGuard(db);
                 const result = await work(transactionApi(db));
                 await db.commit(); started = false;
                 return result;

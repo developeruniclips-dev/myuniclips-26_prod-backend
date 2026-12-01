@@ -34,9 +34,20 @@ function lessonReadinessFailure(video,ready){
  else if(['PROVIDER_PERMISSION','PROVIDER_OWNER_MISMATCH','PROVIDER_OWNER_UNKNOWN','PROVIDER_DOMAIN_MISMATCH','PROVIDER_DOMAINS_UNKNOWN'].includes(ready.code)){code='LESSON_SECURITY_VERIFICATION_UNAVAILABLE';message=label+' playback security could not be verified. Ask an Admin to review it; submission remains blocked.';}
  return Object.assign(new Error(message),{status:409,code,lessonId:id,readinessState:['READY','PROCESSING','FAILED','UNKNOWN'].includes(ready.state)?ready.state:'UNKNOWN'});
 }
-function createCourseWorkflow(pool,readiness){
+function createCourseWorkflow(pool,readiness,{payments=require('./paystackNigeria/publicationEligibility').workflowPayments}={}){
  async function context(offeringId){const [[row]]=await pool.query('SELECT subject_id,scholar_user_id FROM scholar_subjects WHERE id=?',[positiveId(offeringId)]);if(!row)fail(404,'Course unavailable');return {subjectId:Number(row.subject_id),scholarId:Number(row.scholar_user_id)};}
- async function locked(ctx,work){return withCourseLock(pool,ctx.scholarId,ctx.subjectId,async db=>{await db.beginTransaction();try{const result=await work(db);await db.commit();return result;}catch(e){await db.rollback();throw e;}});}
+ async function locked(ctx,work){return withCourseLock(pool,ctx.scholarId,ctx.subjectId,async db=>{
+  let started=false,settingIsolation=false;
+  try{
+   if(payments.enabled()){settingIsolation=true;await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');}
+   await db.beginTransaction();started=true;settingIsolation=false;
+   const result=await work(db);await db.commit();started=false;return result;
+  }catch(e){
+   if(started){try{await db.rollback();}catch{db.destroy();}}
+   else if(settingIsolation)db.destroy();
+   throw e;
+  }
+ });}
  async function checkActor(db,actor,ctx,action){const current=await roles(db,actor.id);if(action==='submit'){if(Number(actor.id)!==ctx.scholarId||!current.includes('Scholar'))fail(403,'Course owner Scholar permission required');}else if(action==='reopen'){if(!current.includes('SuperAdmin'))fail(403,'SuperAdmin required');}else if(!current.some(r=>['Admin','SuperAdmin'].includes(r)))fail(403,'Current staff permission required');}
  async function transition(actor,offeringId,action,body={}){
   if(!['submit','publish','request-changes','reopen'].includes(action))fail(400,'Invalid course action');
@@ -46,7 +57,7 @@ function createCourseWorkflow(pool,readiness){
    await checkActor(db,actor,ctx,action);const offering=await ownedCourse(db,ctx.scholarId,ctx.subjectId);
    if(Number(offering.id)!==Number(offeringId))fail(409,'Course relationship changed');
    const state=await workflow(db,offering.id);
-   if(action==='submit'?!EDITABLE.has(state.state):state.state!=='SUBMITTED_FOR_REVIEW')fail(409,'Course state changed; reload before acting');
+   if(action==='submit'?!EDITABLE.has(state.state):state.state!=='SUBMITTED_FOR_REVIEW'&&!(action==='publish'&&state.state==='PUBLISHED'&&payments.enabled()))fail(409,'Course state changed; reload before acting');
    await noUploads(db,offering.id);const videos=await courseVideos(db,ctx.scholarId,ctx.subjectId);
    if(['submit','publish'].includes(action))validLessons(videos,ctx.subjectId,ctx.scholarId);
    return {state,offering,videos,proof:fingerprint(videos)};
@@ -58,12 +69,21 @@ function createCourseWorkflow(pool,readiness){
    await noUploads(db,offering.id);const videos=await courseVideos(db,ctx.scholarId,ctx.subjectId);
    if(Number(offering.id)!==Number(offeringId)||state.state!==snapshot.state.state||Number(state.revision)!==Number(snapshot.state.revision)||fingerprint(videos)!==snapshot.proof)fail(409,'Course changed during review; reload and retry');
    const next=action==='submit'?'SUBMITTED_FOR_REVIEW':action==='publish'?'PUBLISHED':'CHANGES_REQUESTED';
-   if(action==='publish'){validLessons(videos,ctx.subjectId,ctx.scholarId);if(body.confirmation!==`PUBLISH COURSE ${offeringId}`||Number(body.count)!==videos.length)fail(400,'Confirm the exact course and complete lesson count');await db.query('UPDATE videos SET approved=1 WHERE subject_id=? AND scholar_user_id=?',[ctx.subjectId,ctx.scholarId]);}
+   if(action==='publish'){
+    validLessons(videos,ctx.subjectId,ctx.scholarId);if(body.confirmation!==`PUBLISH COURSE ${offeringId}`||Number(body.count)!==videos.length)fail(400,'Confirm the exact course and complete lesson count');
+    if(state.state==='PUBLISHED'){
+     if(videos.some(v=>Number(v.approved)!==1))fail(409,'Published lesson approval changed; escalate for review');
+     const paymentEligibility=await payments.provision(db,{...ctx,offeringId:Number(offering.id),actor});
+     return {success:true,state:'PUBLISHED',replay:true,paymentEligibility};
+    }
+    await db.query('UPDATE videos SET approved=1 WHERE subject_id=? AND scholar_user_id=?',[ctx.subjectId,ctx.scholarId]);
+   }
    await db.query(`UPDATE course_workflows SET state=?,revision=revision+1,feedback=?,
     submitted_by=IF(?='SUBMITTED_FOR_REVIEW',?,submitted_by),submitted_at=IF(?='SUBMITTED_FOR_REVIEW',NOW(),submitted_at),
     reviewed_by=IF(?='SUBMITTED_FOR_REVIEW',reviewed_by,?),reviewed_at=IF(?='SUBMITTED_FOR_REVIEW',reviewed_at,NOW()) WHERE offering_id=?`,[next,feedback,next,actor.id,next,next,actor.id,next,offering.id]);
+   const paymentEligibility=action==='publish'?await payments.provision(db,{...ctx,offeringId:Number(offering.id),actor}):undefined;
    await audit(db,actor,`COURSE_${action.toUpperCase().replaceAll('-','_')}`,'course_workflow',offering.id,{previous:state.state,next,lessonCount:videos.length,...(feedback?{reason:feedback}:{})});
-   return {success:true,state:next};
+   return {success:true,state:next,...(paymentEligibility?{paymentEligibility}:{})};
   });
  }
  async function reserve(db,scholarId,subjectId,size){const {offering}=await editable(db,scholarId,subjectId);const videos=await courseVideos(db,scholarId,subjectId);await noUploads(db,offering.id);validateUpload(videos,size);const id=crypto.randomUUID();await db.query("INSERT INTO course_workflow_uploads (id,offering_id,state) VALUES (?,?,'UPLOADING')",[id,offering.id]);await touch(db,offering.id);return {id,offeringId:offering.id,sequence:Math.max(0,...videos.map(v=>Number(v.sequence_index)))+1};}

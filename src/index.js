@@ -22,8 +22,8 @@ const { stripeWebhook } = require("./controller/stripeWebhookController");
 const app = express();
 app.use(shutdown.admit);
 
-// Trust first proxy (Render uses reverse proxy) - required for rate limiting to work correctly
-app.set('trust proxy', 1);
+// Trust only separately verified ingress addresses; arbitrary forwarding headers are not identities.
+app.set('trust proxy', require('./config/trustedProxy').trustedProxy());
 
 // ===== SECURITY: API Request Logging =====
 // Create logs directory if it doesn't exist

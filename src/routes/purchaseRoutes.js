@@ -43,4 +43,6 @@ purchaseRoutes.post("/create-payment-intent", authMiddleware, createPaymentInten
 
 // Both webhook aliases are mounted before JSON parsing in index.js.
 
+const {wrap:learningWrap}=require('../middleware/learningTraffic');
+for(const layer of purchaseRoutes.stack)if(layer.route?.path==='/subject/check')for(const handler of layer.route.stack)handler.handle=learningWrap(handler.handle);
 module.exports = purchaseRoutes;

@@ -23,4 +23,5 @@ function configuration({env={},secret='',webhookSecret='',publicKey,authorizatio
  }catch(e){if(e.status)throw e;fail('PAYSTACK_CONFIGURATION_UNVERIFIED');}
 }
 function liveConfiguration(options){const config=require('./liveConfiguration').validate(options);configs.add(config);return config;}
-module.exports={configuration,liveConfiguration,digest,fail,isConfiguration:c=>configs.has(c)};
+function commercialConfiguration(options){const config=require('./commercialConfiguration').validate(options);configs.add(config);return config;}
+module.exports={configuration,liveConfiguration,commercialConfiguration,digest,fail,isConfiguration:c=>configs.has(c)};

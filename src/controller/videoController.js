@@ -89,9 +89,12 @@ const uploadVideo = async (req, res) => {
 const getVideo = async (req, res) => {
   try {
     const result=await contentAccess.playback(req.user,req.params.id,req.query.subjectId,req.query.scholarId);
+    const progress=await require('../services/learningProgress').createProgress(pool).read(req.user.id,req.params.id);
+    // No further database work in this handler; release its DB admission before SDK I/O.
+    require('../middleware/learningTraffic').yieldAfterDatabase(req);
     const verified=await readiness.read(result.video.player_url,{fresh:true});
     if(verified.state!=='READY'||verified.policyVerified!==true)fail(503,'Playback is temporarily unavailable');
-    res.json(result.video);
+    res.json({...result.video,progress});
   } catch (err) {
     contentError(res,err);
   }
@@ -111,14 +114,20 @@ const listVideosBySubject = async (req, res) => {
 const watchVideo = getVideo;
 
 // Get all videos
+const publicCatalogueReads=require('../utils/sharedPublicRead').createSharedPublicRead();
 const readCatalogue = async (req, res, learning=false) => {
   try {
-    await catalogueReads.run(null,async()=>{
-    const page=orderedPageInput(req.query),[rows]=await VideoModel.getAllVideos(page,learning?req.user.id:undefined);
+    const page=orderedPageInput(req.query);
+    const load=()=>catalogueReads.run(learning?req.user.id:null,async()=>{
+    const [rows]=await VideoModel.getAllVideos(page,learning?req.user.id:undefined);
     const {items,pagination}=pageRows(rows,page);requireExplicitPage(req.query,pagination);
     const annotated=await annotateCourses(pool,items.map(v=>({...publicLesson(v),...(learning?{public_hidden:Number(v.public_hidden)===1}:{})})));
-    res.status(200).json({videos:req.query?.category==='general'?annotated.filter(v=>v.is_general_university_course):annotated,pagination});
+    return {videos:req.query?.category==='general'?annotated.filter(v=>v.is_general_university_course):annotated,pagination};
     });
+    // Authenticated hidden/library projections are never shared across users.
+    // Canonical key preserves explicit-pagination and category semantics.
+    const key=JSON.stringify([page.limit,page.before,page.cursor?.t,page.cursor?.i,page.cursor?.a,req.query.limit!==undefined,req.query.category==='general']);
+    res.status(200).json(learning?await load():await publicCatalogueReads.run(key,load));
   } catch (err) {
     contentError(res,err);
   }

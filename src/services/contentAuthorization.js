@@ -29,32 +29,43 @@ function createContentAuthorization(pool){
   if(!actor?.id)fail(401,'Authentication required');
   const userId=positiveId(actor.id),videoId=videoValue===undefined?undefined:positiveId(videoValue);
   let subjectId=subjectValue===undefined?undefined:positiveId(subjectValue),scholarId=scholarValue===undefined?undefined:positiveId(scholarValue);
-  const db=await pool.getConnection();let started=false;
-  try{
-   await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');await db.query('START TRANSACTION READ ONLY');started=true;
-   const roles=await currentRoles(db,userId);if(!roles.length)fail(403,'Content access denied');
-   const staff=roles.includes('Admin')||roles.includes('SuperAdmin');
-   if(videoId!==undefined){const [[row]]=await db.query('SELECT subject_id,scholar_user_id FROM videos WHERE id=?',[videoId]);if(!row)fail(404,'Content unavailable');
-    if((subjectId!==undefined&&subjectId!==Number(row.subject_id))||(scholarId!==undefined&&scholarId!==Number(row.scholar_user_id)))fail(404,'Content unavailable');
-    subjectId=positiveId(row.subject_id);scholarId=positiveId(row.scholar_user_id);
-   }
-   if(subjectId===undefined||scholarId===undefined)fail(400,'Course and Scholar identifiers are required');
-   const [offerings]=await db.query(`SELECT s.id,s.name,s.bundle_price,ss.approved AS application_approved,sp.approved AS profile_approved,cw.state AS workflow_state,cw.legacy_published,
-    NOT (${require('./courseVisibility').publicVisibilitySql('ss')}) AS public_hidden
-    FROM subjects s LEFT JOIN scholar_subjects ss ON ss.subject_id=s.id AND ss.scholar_user_id=?
-    LEFT JOIN scholar_profile sp ON sp.user_id=ss.scholar_user_id LEFT JOIN course_workflows cw ON cw.offering_id=ss.id WHERE s.id=?`,[scholarId,subjectId]);
+  // One MVCC statement reads current roles, publication, visibility, entitlement
+  // and every lesson together. No positive authorization cache or stale snapshot.
+  const target=videoId===undefined?'SELECT ? AS subject_id,? AS scholar_user_id':'SELECT subject_id,scholar_user_id FROM videos WHERE id=?';
+  const args=videoId===undefined?[subjectId,scholarId]:[videoId];
+  const [rows]=await pool.query(`SELECT v.*,s.name AS _subject_name,s.bundle_price AS _bundle_price,
+    ss.id AS _offering_id,ss.approved AS _application_approved,sp.approved AS _profile_approved,
+    cw.state AS _workflow_state,cw.legacy_published AS _legacy_published,
+    NOT (${require('./courseVisibility').publicVisibilitySql('ss')}) AS _public_hidden,
+    authority.role_names AS _roles,
+    EXISTS(SELECT 1 FROM subject_purchases owned_access WHERE owned_access.buyer_user_id=?
+      AND owned_access.subject_id=target.subject_id AND owned_access.scholar_id=target.scholar_user_id
+      AND ${activeEntitlementSql('owned_access')}) AS _active
+    FROM (${target}) target JOIN subjects s ON s.id=target.subject_id
+    JOIN videos v ON v.subject_id=target.subject_id AND v.scholar_user_id=target.scholar_user_id
+    LEFT JOIN scholar_subjects ss ON ss.subject_id=target.subject_id AND ss.scholar_user_id=target.scholar_user_id
+    LEFT JOIN scholar_profile sp ON sp.user_id=ss.scholar_user_id
+    LEFT JOIN course_workflows cw ON cw.offering_id=ss.id
+    CROSS JOIN (SELECT JSON_ARRAYAGG(r.name) AS role_names FROM user_roles ur JOIN roles r ON r.id=ur.role_id JOIN users u ON u.id=ur.user_id WHERE ur.user_id=?) authority
+    ORDER BY v.sequence_index,v.id LIMIT 201`,[userId,...args,userId]);
+  if(!rows.length)fail(404,'Content unavailable');if(rows.length>200)fail(503,'Course content requires review');
+  const first=rows[0];
+  if((subjectId!==undefined&&subjectId!==Number(first.subject_id))||(scholarId!==undefined&&scholarId!==Number(first.scholar_user_id)))fail(404,'Content unavailable');
+  subjectId=Number(first.subject_id);scholarId=Number(first.scholar_user_id);
+  const roles=Array.isArray(first._roles)?first._roles:JSON.parse(first._roles||'[]');
+  if(!roles.length)fail(403,'Content access denied');const staff=roles.includes('Admin')||roles.includes('SuperAdmin');
+  const offerings=new Set(rows.map(r=>r._offering_id)).size===1?[{id:subjectId,name:first._subject_name,bundle_price:first._bundle_price,application_approved:first._application_approved,profile_approved:first._profile_approved,workflow_state:first._workflow_state,legacy_published:first._legacy_published,public_hidden:first._public_hidden}]:[];
+  const videos=rows;
    const offering=offerings.length===1?offerings[0]:null;
    if(!offering)fail(404,'Content unavailable');
    const own=roles.includes('Scholar')&&userId===scholarId&&Number(offering.application_approved)===1&&Number(offering.profile_approved)===1;
    const publication=Number(offering.application_approved)===1&&Number(offering.profile_approved)===1&&offering.workflow_state==='PUBLISHED';
    if(!staff&&!own&&!publication)fail(404,'Content unavailable');
-   const [videos]=await db.query('SELECT * FROM videos WHERE subject_id=? AND scholar_user_id=? ORDER BY sequence_index,id',[subjectId,scholarId]);
    if(!videos.length)fail(404,'Content unavailable');
    const ordered=videos.every(v=>Number.isSafeInteger(Number(v.sequence_index))&&Number(v.sequence_index)>0)&&new Set(videos.map(v=>Number(v.sequence_index))).size===videos.length;
    if(!staff&&!own&&Number(offering.legacy_published)!==1&&videos.some(v=>Number(v.approved)!==1))fail(404,'Content unavailable');
    if(!staff&&!own&&(!ordered||!videos.some(v=>Number(v.approved)===1)))fail(404,'Content unavailable');
-   let active=false;
-   if(!staff&&!own){const [purchases]=await db.query(`SELECT id FROM subject_purchases WHERE buyer_user_id=? AND subject_id=? AND scholar_id=? AND ${ACTIVE_ENTITLEMENT_SQL}`,[userId,subjectId,scholarId]);active=purchases.length>0;}
+   const active=!staff&&!own&&Number(first._active)===1;
    if(Number(offering.public_hidden)===1&&!staff&&!own&&!active)fail(404,'Content unavailable');
    const firstId=ordered?Number(videos[0].id):null;
    const visible=videos.filter(v=>staff||own||Number(v.approved)===1).map(v=>({...publicLesson(v),is_first_preview:Number(v.id)===firstId,is_free:Number(v.id)===firstId?1:0,can_access:staff||own||active||Number(v.id)===firstId}));
@@ -63,9 +74,7 @@ function createContentAuthorization(pool){
     if(!video||!meta)fail(404,'Content unavailable');if(!meta.can_access)fail(403,'An active course purchase is required');
     playback={...meta,...playerMetadata(video.video_url),subject_name:offering.name,bundle_price:offering.bundle_price};
    }
-   await db.commit();started=false;
    return {subject_id:subjectId,scholar_id:scholarId,hasPurchased:active,operationalAccess:staff,ownerAccess:own,videos:visible,...(playback?{video:playback}:{})};
-  }finally{try{if(started)await db.rollback();}finally{db.release();}}
  }
  async function requireScholar(actor){if(!actor?.id)fail(401,'Authentication required');const roles=await currentRoles(pool,positiveId(actor.id));if(!roles.includes('Scholar'))fail(403,'Content access denied');}
  return {course:(actor,subject,scholar)=>readCourse(actor,subject,scholar),playback:(actor,video,subject,scholar)=>readCourse(actor,subject,scholar,video),requireScholar};

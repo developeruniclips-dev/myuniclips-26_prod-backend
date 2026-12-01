@@ -131,6 +131,7 @@ test('actual db module rejects CA failure before createPool; successful logs con
     let pools = 0; const logs = [];
     const module = { exports: {} };
     const context = { module, console: { log: s => logs.push(s) }, require(name) {
+      if(name==='./config/trustedProxy')return require('../src/config/trustedProxy');
       if (name === './controller/taskCardController') return { publicUploadBoundary: (_req,_res,next) => next() };
       if (name === 'dotenv') return { config() {} };
       if (name === 'mysql2/promise') return { createPool: () => { pools++; return {}; } };
@@ -153,6 +154,7 @@ function startupDouble(ready, operatorReady=Promise.resolve({close:async()=>{}})
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/index.js'), 'utf8'), {
     process: processDouble, module, __dirname: '/fixture/src', console: { log() {}, error: s => state.logs.push(s) }, require(name) {
+      if(name==='./config/trustedProxy')return require('../src/config/trustedProxy');
       if (name === './utils/boundedAccessLog') return { createBoundedAccessLog: () => ({write(){},end:async()=>{}}) };
       if (name === './middleware/publicErrors') return {errorHandler:()=>{}};
       if (name === 'express') return express;

@@ -7,8 +7,8 @@ const express=require('express'),morgan=require('morgan'),jwt=require('jsonwebto
 const expressRequire=createRequire(require.resolve('express/package.json'));
 const parserRequire=createRequire(expressRequire.resolve('body-parser/package.json'));
 const stripeRequire=createRequire(require.resolve('stripe'));
-process.env.JWT_SECRET='P2H_SYNTHETIC_SESSION_SECRET';
-process.env.STRIPE_WEBHOOK_SECRET='whsec_P2H_SYNTHETIC_ONLY';
+process.env.JWT_SECRET=require('node:crypto').randomBytes(32).toString('hex');
+process.env.STRIPE_WEBHOOK_SECRET=['whsec',require('node:crypto').randomBytes(32).toString('hex')].join('_');
 const logs=[];
 function load(file,overrides={}){
  const filename=path.resolve(__dirname,'../src',file),real=createRequire(filename),module={exports:{}};
@@ -148,6 +148,8 @@ test('actual upload parser retains pause, authentication, validation, cleanup an
  assert.equal((await upload()).status,503);assert.deepEqual(fs.readdirSync(imageRoot),[]);
  barrier.resume(); // This test-local barrier is unrelated to any production operator.
  assert.equal((await upload('profileImage',false)).status,401);assert.equal((await upload()).status,200);
+ for(let i=0;i<100&&(barrier.status().activeTotal||fs.readdirSync(imageRoot).length);i++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(barrier.status().activeTotal,0);assert.deepEqual(fs.readdirSync(imageRoot),[]);
  assert.equal((await upload('unexpected')).status,400);
  for(let i=0;i<100&&(barrier.status().activeTotal||fs.readdirSync(imageRoot).length);i++)await new Promise(r=>setTimeout(r,10));
  assert.deepEqual(fs.readdirSync(imageRoot),[]);assert.equal(barrier.status().activeTotal,0);assert.equal(barrier.status().observedCleanupFailures,0);assert.equal(barrier.status().lifecycleInvariantFailures,0);

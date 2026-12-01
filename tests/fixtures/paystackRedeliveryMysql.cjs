@@ -37,6 +37,10 @@ async function database(){
  await pool.query("INSERT INTO countries VALUES(2,'Synthetic Nigeria','NG')");await pool.query("INSERT INTO universities VALUES(2,'Fixture NG University','FNG',2)");
  await pool.query("INSERT INTO users(id,fname,lname,email) VALUES(14,'Synthetic','Buyer','buyer14@example.invalid'),(15,'Synthetic','Buyer','buyer15@example.invalid'),(50,'Synthetic','Scholar','scholar50@example.invalid')");
  await pool.query("INSERT INTO scholar_profile VALUES(50,'Fixture NG University (FNG)','Engineering',1,NULL)");
+ await pool.query('CREATE TABLE roles(id INT PRIMARY KEY,name VARCHAR(30))');
+ await pool.query('CREATE TABLE user_roles(user_id INT NOT NULL,role_id INT NOT NULL,PRIMARY KEY(user_id,role_id))');
+ await pool.query("INSERT INTO roles VALUES(1,'Learner'),(2,'Scholar'),(3,'Admin'),(4,'SuperAdmin')");
+ await pool.query('INSERT INTO user_roles VALUES(14,1),(15,1),(50,2)');
  for(const ddl of schema.statements)await pool.query(ddl);
  const visibility=require('./courseWorkflowSchema.cjs').split('CREATE TABLE course_workflows')[0];
  for(const sql of visibility.split(';').map(s=>s.replace(/--[^\n]*/g,'').trim()).filter(Boolean))await pool.query(sql);
@@ -87,4 +91,4 @@ async function financial(db,w){
  }
  const [[payouts]]=await db.pool.query('SELECT COUNT(*) AS n FROM scholar_payouts');result.payoutObligations=Number(payouts.n);return result;
 }
-module.exports={database,workflow,financial,brokenPool,configuration,source};
+module.exports={database,workflow,financial,brokenPool,configuration,source,metadata};

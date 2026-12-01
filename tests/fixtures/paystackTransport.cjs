@@ -2,9 +2,10 @@
 const crypto=require('node:crypto');
 const {configuration,digest}=require('../../src/services/paystackNigeria/transportConfig');
 const {metadata}=require('../../src/services/paystackNigeria/provider');
-function inputs({patch={},envPatch={},scheme='timestamped-v1',now=Date.now}={}){
+function inputs({patch={},envPatch={},scheme='timestamped-v1',now}={}){
  const keys=crypto.generateKeyPairSync('ed25519'),secret=['sk','test',crypto.randomBytes(24).toString('hex')].join('_'),webhookSecret='whsec_'+crypto.randomBytes(24).toString('hex');
- const identity={service:'synthetic',generation:'fixture',source:'offline'},clock=now();
+ const identity={service:'synthetic',generation:'fixture',source:'offline'},clock=now?now():Date.now();
+ now=now||(()=>clock); // Explicit clocks stay live; default synthetic authorization has a stable clock.
  const a={version:1,environment:'test',entity:'UNICLIPS_NIGERIA_LIMITED',merchantAccount:'100043',credentialDigest:digest(secret),webhookCredentialDigest:digest(webhookSecret),callbackOrigin:'https://ui.example.invalid',webhookScheme:scheme,schemaDigest:require('../../src/services/paystackNigeria/runtime').schemaDigest(),issuedAt:clock,expiresAt:clock+3600000,feesAbsorbed:true,noAutomaticSplits:true,...identity,controls:{TEST_CHECKOUT:true,VERIFICATION:true,WEBHOOKS:true},...patch};
  const payload=JSON.stringify(a),authorization={payload,signature:crypto.sign(null,Buffer.from(payload),keys.privateKey).toString('base64')};
  const options={env:{NODE_ENV:'test',PAYSTACK_NG_TEST_CHECKOUT:'enabled',PAYSTACK_NG_VERIFICATION:'enabled',PAYSTACK_NG_WEBHOOKS:'enabled',...envPatch},secret,webhookSecret,publicKey:keys.publicKey,authorization,identity,now};

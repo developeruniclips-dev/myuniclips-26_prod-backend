@@ -1,5 +1,5 @@
 'use strict';
-// No activation from a flag alone. Live requires its separate reviewed pilot.
+// No activation from a flag alone. Pilot and durable commercial releases are separate.
 const fs=require('node:fs'),{configuration,digest,fail}=require('./transportConfig');
 function document(file,max=262144){if(!file)fail('PAYSTACK_SIGNED_CONFIGURATION_REQUIRED');const stat=fs.lstatSync(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>max)fail('PAYSTACK_SIGNED_CONFIGURATION_REQUIRED');return fs.readFileSync(file,'utf8');}
 function schemaDigest(){return digest(JSON.stringify([...require('./schema').statements,...require('../coursePayments/schema').statements,...require('./transportSchema').statements]));}
@@ -29,4 +29,11 @@ function paymentRuntime(){
   cached=require('./checkoutService').createCheckoutService({config,pool,ledgerStore,writerPolicy});return cached;
  }catch(e){if(e.status)throw e;fail('PAYSTACK_CONFIGURATION_UNVERIFIED');}
 }
-module.exports={paymentRuntime,schemaDigest,mountLiveControls};
+function provisionPublishedCourse(db,context){
+ if(process.env.PAYSTACK_NG_MODE!=='live'||process.env.PAYSTACK_NG_APPROVAL_MODE!=='public-commercial-v1'||!liveControl?.publication)
+  fail('PAYSTACK_ELIGIBILITY_CONFIGURATION_REQUIRED');
+ return liveControl.publication().provision(db,context);
+}
+function payoutRuntime(){return liveControl?.payouts?.()||null;}
+function financeRuntime(){return liveControl?.finance?.()||null;}
+module.exports={financeRuntime,paymentRuntime,schemaDigest,mountLiveControls,provisionPublishedCourse,payoutRuntime};

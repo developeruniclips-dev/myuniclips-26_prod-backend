@@ -10,4 +10,6 @@ router.get('/status/:orderId',controller.status);
 router.get('/earnings',requireRole('Scholar'),controller.earnings);
 router.post('/checkout',requireRole('Learner','Scholar'),controller.checkout);
 router.post('/verify',requireRole('Learner','Scholar'),controller.verify);
+const {wrap}=require('../middleware/learningTraffic');
+for(const layer of router.stack)if(layer.route?.path==='/offering')for(const handler of layer.route.stack)handler.handle=wrap(handler.handle);
 module.exports=router;

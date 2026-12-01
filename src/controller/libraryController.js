@@ -1,6 +1,7 @@
 const {requireExplicitPage,orderedPageInput,orderedClause,pageInput,pageRows,mapBounded,libraryReads,readQuery}=require('../utils/readCapacity');
 const { pool } = require('../config/db');
 const { annotateCourses } = require('../utils/generalCourses');
+const progressStore=require('../services/learningProgress').createProgress(pool);
 const access=require('../services/contentAuthorization').createContentAuthorization(pool);
 const safeFailure=(res,error)=>{require('../utils/safeLogging').logError('Library content request failed',error);return res.status(error.status||503).json({message:error.status?error.message:'Library is temporarily unavailable'});};
 
@@ -141,25 +142,9 @@ const isInLibrary = async (req, res) => {
   }
 };
 
-// Mark video as watched
-const markVideoWatched = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { videoId } = req.body;
-    await access.playback(req.user,videoId);
-
-    await pool.query(
-      `INSERT INTO video_progress (user_id, video_id, watched, watched_at)
-       VALUES (?, ?, TRUE, CURRENT_TIMESTAMP)
-       ON DUPLICATE KEY UPDATE watched = TRUE, watched_at = CURRENT_TIMESTAMP`,
-      [userId, videoId]
-    );
-
-    res.status(200).json({ message: 'Video marked as watched', success: true });
-  } catch (error) {
-    safeFailure(res,error);
-  }
-};
+// Completion uses the same versioned writer as ordinary saves.
+const markVideoWatched=async(req,res)=>{req.body={...req.body,ended:true};return saveVideoProgress(req,res);};
+const claimProgress=async(req,res)=>{try{await access.playback(req.user,req.body.videoId);res.json(await progressStore.claim(req.user.id,req.body));}catch(e){safeFailure(res,e);}};
 
 // Get video progress for a course
 const getCourseProgress = async (req, res) => {
@@ -202,59 +187,9 @@ const getCourseProgress = async (req, res) => {
   }
 };
 
-// Save video playback progress (timestamp)
-const saveVideoProgress = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { videoId, progressSeconds } = req.body;
-
-    if (!videoId || progressSeconds === undefined) {
-      return res.status(400).json({ message: 'Video ID and progress seconds are required' });
-    }
-    if(!Number.isSafeInteger(progressSeconds)||progressSeconds<0||progressSeconds>86400)return res.status(400).json({message:'Invalid playback progress'});
-    await access.playback(req.user,videoId);
-
-    await pool.query(
-      `INSERT INTO video_progress (user_id, video_id, progress_seconds, watched_at)
-       VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-       ON DUPLICATE KEY UPDATE progress_seconds = ?, watched_at = CURRENT_TIMESTAMP`,
-      [userId, videoId, progressSeconds, progressSeconds]
-    );
-
-    res.status(200).json({ message: 'Progress saved', success: true });
-  } catch (error) {
-    safeFailure(res,error);
-  }
-};
-
-// Get video playback progress (timestamp)
-const getVideoProgress = async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const { videoId } = req.query;
-
-    if (!videoId) {
-      return res.status(400).json({ message: 'Video ID is required' });
-    }
-    await access.playback(req.user,videoId);
-
-    const [rows] = await pool.query(
-      `SELECT progress_seconds, watched FROM video_progress WHERE user_id = ? AND video_id = ?`,
-      [userId, videoId]
-    );
-
-    if (rows.length === 0) {
-      return res.status(200).json({ progressSeconds: 0, watched: false });
-    }
-
-    res.status(200).json({
-      progressSeconds: rows[0].progress_seconds || 0,
-      watched: rows[0].watched || false
-    });
-  } catch (error) {
-    safeFailure(res,error);
-  }
-};
+// Authorization is refreshed before each persisted update, including exit/retry.
+const saveVideoProgress=async(req,res)=>{try{await access.playback(req.user,req.body.videoId);res.json(await progressStore.save(req.user.id,req.body));}catch(e){safeFailure(res,e);}};
+const getVideoProgress=async(req,res)=>{try{await access.playback(req.user,req.query.videoId);res.json(await progressStore.read(req.user.id,req.query.videoId));}catch(e){safeFailure(res,e);}};
 
 // Dashboard summary reads existing playback records; it never writes progress.
 const getLearningProgress = async (req, res) => {
@@ -277,6 +212,7 @@ const getLearningProgress = async (req, res) => {
 };
 
 module.exports = {
+  claimProgress,
   getLearningProgress,
   addToLibrary,
   removeFromLibrary,

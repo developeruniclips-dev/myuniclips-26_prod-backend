@@ -132,7 +132,8 @@ function createData(pool) {
             const ready=await optionalRead('SELECT order_id FROM paystack_ng_allocations LIMIT 0');
             if(!ready)return {available:false,rows:[],total:0,message:'Nigerian allocations are not enabled.'};
             const result=await paginate(pool,"a.order_id AS id,a.subject_id,a.scholar_id,a.purchase_id,a.sale_ordinal,a.currency,a.gross_minor,a.scholar_minor,a.payout_state,a.entity,'paystack' AS provider,s.name AS course,CONCAT(u.fname,' ',u.lname) AS scholar",'FROM paystack_ng_allocations a JOIN subjects s ON s.id=a.subject_id JOIN users u ON u.id=a.scholar_id',[],query,'a.sale_ordinal DESC,a.order_id DESC');
-            return {available:true,...result,rows:result.rows.map(r=>({...r,canReleaseStripe:false})),automaticPayoutsEnabled:false};
+            const positions=await require('../nigeriaPayouts/reporting').positions(pool,result.rows.map(r=>({...r,verificationState:'verified',scholarMinor:Number(r.scholar_minor)})));
+            return {available:true,...result,rows:result.rows.map((r,i)=>({...r,payout_state:positions[i].payoutState,held_minor:positions[i].heldMinor,available_minor:positions[i].availableMinor,reserved_minor:positions[i].reservedMinor,paid_minor:positions[i].paidMinor,canReleaseStripe:false})),automaticPayoutsEnabled:false};
         }
         if(query.view==='legacy')return paginate(pool,"p.id,p.amount,p.currency,p.status,p.created_at,p.stripe_transfer_id,CONCAT(u.fname,' ',u.lname) AS scholar",'FROM scholar_payouts p LEFT JOIN users u ON u.id=p.scholar_user_id',[],query,'p.id DESC');
         const ready=(await optionalRead('SELECT id FROM payment_orders LIMIT 0')) &&

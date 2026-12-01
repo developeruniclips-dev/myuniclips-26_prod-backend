@@ -3,7 +3,7 @@ const S=require('./security'),A=require('../../utils/authSecurity');
 const {verifyPassword}=require('../../utils/passwordHasher');
 const {sharedAuthAdmission}=require('../../middleware/authAdmission');
 
-function createService({pool,provider,protection,sendMail,merchant,environment,clock=()=>new Date(),passwordVerifier=verifyPassword}){
+function createService({pool,provider,protection,sendMail,merchant,environment,clock=()=>new Date(),passwordVerifier=verifyPassword,payoutEligibility,replacementAccess,replacementQuarantine}){
  const now=()=>new Date(clock()),plus=ms=>new Date(now().getTime()+ms);
  const one=async(db,sql,args=[])=>(await db.query(sql,args))[0][0];
  async function tx(work){
@@ -52,8 +52,9 @@ function createService({pool,provider,protection,sendMail,merchant,environment,c
   if(p.merchant!==merchant||p.environment!==environment)S.fail(409,'BANK_PROFILE_SCOPE','Payout destination scope needs review');
   return p;
  }
- async function initialOnly(db,p){
-  if(p.destination_id)S.fail(409,'BANK_ALREADY_REGISTERED','Your payout account is already registered. Contact support about any required change.');
+ async function initialOnly(db,p,a,input={}){
+  if(p.destination_id&&input.replacementCaseId&&replacementAccess)await replacementAccess(db,a,p,'check',input);
+  else if(p.destination_id)S.fail(409,'BANK_ALREADY_REGISTERED','Your payout account is already registered. Contact support about any required change.');
   if(await one(db,"SELECT id FROM ng_bank_challenges WHERE scholar_id=? AND state IN ('creating','uncertain') LIMIT 1",[p.scholar_id]))
    S.fail(409,'BANK_RECIPIENT_REVIEW','An earlier recipient operation needs security review. Do not submit again.');
  }
@@ -104,7 +105,7 @@ function createService({pool,provider,protection,sendMail,merchant,environment,c
  async function resolve(claims,input){
   S.accountInput(input.bankCode,input.accountNumber);
   const expected=await run(claims,async(db,a)=>{
-   const p=await profile(db,a.id);await initialOnly(db,p);await proof(db,a,input.proof);
+   const p=await profile(db,a.id);await initialOnly(db,p,a,input);await proof(db,a,input.proof,'setup',input.replacementCaseId||'');
    return {revision:p.revision,session:a.sessionHash,email:a.emailHash};
   },{rate:'resolve',max:5});
   const list=await provider.banks(),bank=list.find(b=>b.code===input.bankCode);
@@ -112,7 +113,7 @@ function createService({pool,provider,protection,sendMail,merchant,environment,c
   const resolved=await provider.resolve(input.bankCode,input.accountNumber),id=S.uuid();
   const fingerprint=protection.fingerprint(environment+':'+merchant+':'+bank.code+':'+resolved.accountNumber);
   return run(claims,async(db,a)=>{
-   const p=await profile(db,a.id);await initialOnly(db,p);await proof(db,a,input.proof);
+   const p=await profile(db,a.id);await initialOnly(db,p,a,input);await proof(db,a,input.proof,'setup',input.replacementCaseId||'');
    if(p.revision!==expected.revision||a.sessionHash!==expected.session||a.emailHash!==expected.email)
     S.fail(409,'BANK_STATE_CHANGED','Payout security state changed. Start again.');
    if(await one(db,'SELECT id FROM ng_bank_destinations WHERE merchant=? AND environment=? AND fingerprint=? LIMIT 1',[merchant,environment,fingerprint]))
@@ -120,6 +121,7 @@ function createService({pool,provider,protection,sendMail,merchant,environment,c
    await db.query("UPDATE ng_bank_challenges SET state='cancelled',cipher=NULL WHERE scholar_id=? AND state='resolved'",[a.id]);
    await db.query("INSERT INTO ng_bank_challenges(id,scholar_id,profile_revision,session_hash,email_hash,state,cipher,fingerprint,bank_code,bank_name,account_last4,account_name_masked,created_at,expires_at) VALUES(?,?,?,?,?,'resolved',?,?,?,?,?,?,?,?)",
     [id,a.id,p.revision,a.sessionHash,a.emailHash,protection.encrypt(resolved,'challenge:'+id),fingerprint,bank.code,bank.name,resolved.accountNumber.slice(-4),S.maskedName(resolved.accountName),now(),plus(600000)]);
+   if(input.replacementCaseId)await replacementAccess(db,a,p,'resolved',{...input,challengeId:id});
    await event(db,a.id,a.id,'account_resolved',{challenge:id});
    return {challengeId:id,bankName:bank.name,accountName:resolved.accountName,accountLast4:resolved.accountNumber.slice(-4),expiresAt:plus(600000)};
   });
@@ -133,10 +135,10 @@ function createService({pool,provider,protection,sendMail,merchant,environment,c
    const p=await profile(db,a.id);
    const c=await one(db,'SELECT * FROM ng_bank_challenges WHERE id=? AND scholar_id=? FOR UPDATE',[input.challengeId||'',a.id]);
    if(c?.state==='confirmed')return {already:true};
-   await initialOnly(db,p);
+   await initialOnly(db,p,a,input);
    if(!c||c.state!=='resolved'||c.email_hash!==a.emailHash||c.session_hash!==a.sessionHash||c.profile_revision!==p.revision||new Date(c.expires_at)<=now())
     S.fail(409,'BANK_CHALLENGE_EXPIRED','Bank verification expired or changed. Start again.');
-   await proof(db,a,input.proof,'setup','',true);
+   await proof(db,a,input.proof,'setup',input.replacementCaseId||'',true);
    const details=protection.decrypt(c.cipher,'challenge:'+c.id);
    await db.query("UPDATE ng_bank_challenges SET state='creating' WHERE id=?",[c.id]);
    await event(db,a.id,a.id,'recipient_registration_started',{challenge:c.id});
@@ -149,12 +151,13 @@ function createService({pool,provider,protection,sendMail,merchant,environment,c
   try{
    const result=await run(claims,async(db,a)=>{
     const p=await profile(db,a.id),current=await one(db,'SELECT * FROM ng_bank_challenges WHERE id=? FOR UPDATE',[c.id]);
-    if(p.destination_id||p.revision!==c.profile_revision||current.state!=='creating'||current.email_hash!==a.emailHash||current.session_hash!==a.sessionHash||new Date(c.expires_at)<=now())
+    if((p.destination_id&&!input.replacementCaseId)||p.revision!==c.profile_revision||current.state!=='creating'||current.email_hash!==a.emailHash||current.session_hash!==a.sessionHash||new Date(c.expires_at)<=now())
      S.fail(409,'BANK_STATE_CHANGED','Payout security state changed during registration');
     const id=S.uuid();
     await db.query('INSERT INTO ng_bank_destinations(id,scholar_id,merchant,environment,recipient_code,bank_code,bank_name,account_last4,account_name_masked,fingerprint,operation_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
      [id,a.id,merchant,environment,code,c.bank_code,c.bank_name,c.account_last4,c.account_name_masked,c.fingerprint,c.id,now()]);
-    await db.query('UPDATE ng_bank_profiles SET destination_id=?,revision=revision+1,updated_at=? WHERE scholar_id=? AND destination_id IS NULL',[id,now(),a.id]);
+    if(input.replacementCaseId)await replacementAccess(db,a,p,'commit',input);
+    const [changed]=await db.query('UPDATE ng_bank_profiles SET destination_id=?,revision=revision+1,updated_at=? WHERE scholar_id=? AND revision=? AND destination_id <=> ?',[id,now(),a.id,p.revision,p.destination_id]);if(changed.affectedRows!==1)S.fail(409,'BANK_STATE_CHANGED','Payout security state changed');
     await db.query("UPDATE ng_bank_challenges SET state='confirmed',cipher=NULL,recipient_code=? WHERE id=?",[code,c.id]);
     const mailId=S.uuid();
     await db.query("INSERT INTO ng_bank_mail(id,scholar_id,kind,cipher,state,next_attempt,created_at) VALUES(?,?,'registered',?,'pending',?,?)",
@@ -206,7 +209,8 @@ function createService({pool,provider,protection,sendMail,merchant,environment,c
    S.fail(409,'BANK_RECIPIENT_MISMATCH','Provider identity does not match this unresolved operation');
   return run(claims,async(db,a)=>{
    const p=await profile(db,c.scholar_id),current=await one(db,'SELECT * FROM ng_bank_challenges WHERE id=? FOR UPDATE',[id]);
-   if(p.destination_id||p.revision!==c.profile_revision||!['uncertain','creating'].includes(current.state))
+   if(p.destination_id){if(!replacementQuarantine)S.fail(409,'BANK_STATE_CHANGED','Registered destinations cannot be overwritten');await replacementQuarantine(db,current,p);}
+   if(p.revision!==c.profile_revision||!['uncertain','creating'].includes(current.state))
     S.fail(409,'BANK_STATE_CHANGED','Payout details changed during review');
    // Quarantine the orphan. This NEVER creates/activates/replaces a destination.
    await db.query("UPDATE ng_bank_challenges SET state='cancelled',cipher=NULL,recipient_code=? WHERE id=?",[data.recipient_code,id]);
@@ -224,10 +228,11 @@ function createService({pool,provider,protection,sendMail,merchant,environment,c
   await flush();
  }
  async function payoutGuard(scholarId){
+  if(payoutEligibility){const current=await payoutEligibility(scholarId);if(current)return current;}
   return tx(async db=>{
    const p=await profile(db,scholarId);
-   // Deliberately never eligible. Future separately approved payouts must snapshot
-   // immutable destination id + revision, and check all security holds atomically.
+   // Legacy/onboarding-only composition remains held. Commercial eligibility is
+   // delegated above; transfer authorization still rechecks all state atomically.
    return {eligible:false,reason:p.destination_id?'PAYOUTS_HELD':'BANK_DETAILS_REQUIRED',destinationId:p.destination_id,revision:p.revision};
   });
  }
