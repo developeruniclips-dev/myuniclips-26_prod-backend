@@ -22,8 +22,9 @@ const { stripeWebhook } = require("./controller/stripeWebhookController");
 const app = express();
 app.use(shutdown.admit);
 
-// Trust only separately verified ingress addresses; arbitrary forwarding headers are not identities.
-app.set('trust proxy', require('./config/trustedProxy').trustedProxy());
+// One reviewed identity for network budgets and staff IP gates. No forwarding
+// chain is trusted for IP, scheme, host or protocol.
+app.set('trust proxy', false);
 
 // ===== SECURITY: API Request Logging =====
 // Create logs directory if it doesn't exist
@@ -50,6 +51,8 @@ app.use(helmet({
 }));
 
 // ===== SECURITY: Rate Limiting =====
+// Set headers even on identity refusals, before any limiter or provider route.
+app.use(require('./config/clientIdentity').createClientIdentity());
 // General API rate limit
 const generalLimiter = createApiRateLimiter();
 
