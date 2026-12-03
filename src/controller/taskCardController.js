@@ -7,7 +7,7 @@ function taskCardPath(reference){
  if(typeof reference!=='string')return null;
  const match=/^(private-task-cards|uploads\/task-cards)\/([A-Za-z0-9_-]+\.(?:jpg|jpeg|png|pdf))$/i.exec(reference);
  if(!match)return null;
- const root=match[1]==='private-task-cards'?roots.taskCard:path.resolve(__dirname,'../../uploads/task-cards');
+ const root=match[1]==='private-task-cards'?roots.taskCard:roots.legacyTaskCard;
  return {root,file:path.join(root,match[2]),extension:path.extname(match[2]).slice(1).toLowerCase()};
 }
 async function getTaskCard(req,res){

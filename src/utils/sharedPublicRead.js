@@ -1,7 +1,7 @@
 'use strict';
 // Shares only an in-flight public read. No completed result or authorization
 // is cached. Bounded callers/keys prevent replacing DB pressure with memory.
-function createSharedPublicRead({delayMs=1000,maxKeys=64,maxWaiters=1000}={}){
+function createSharedPublicRead({delayMs=100,maxKeys=64,maxWaiters=1000}={}){
  const pending=new Map();let waiting=0;
  const busy=()=>Object.assign(new Error('Read service is busy. Please try again later.'),{status:503,code:'READ_CAPACITY_UNAVAILABLE'});
  return {async run(key,work){

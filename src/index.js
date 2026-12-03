@@ -10,6 +10,7 @@ const { createBoundedAccessLog } = require('./utils/boundedAccessLog');
 const { errorHandler } = require('./middleware/publicErrors');
 const { requestLogger, logError } = require('./utils/safeLogging');
 const { pool, initializeDatabase } = require('./config/db');
+const uploadStorage=require('./config/uploadStorage');
 const {shared:uploadBarrier}=require('./utils/uploadBarrier');
 const {startUploadOperator}=require('./utils/uploadOperator');
 const {createGracefulShutdown}=require('./utils/gracefulShutdown');
@@ -100,7 +101,9 @@ app.use("/uploads", require('./controller/taskCardController').publicUploadBound
   // Set Cross-Origin-Resource-Policy to allow cross-origin requests
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   next();
-}, express.static(path.join(__dirname, "../uploads")));
+});
+// Only this public image subtree is exposed. Private documents/staging never are.
+app.use('/uploads/profile-images',express.static(uploadStorage.roots.image,{dotfiles:'deny',index:false}));
 
 // Health check endpoint
 app.get("/health", (req, res) => {
@@ -132,12 +135,13 @@ let uploadOperator;
 shutdown.instrument(app);
 const startup = initializeDatabase().then(async () => {
  if(livePaystack)await livePaystack.initialize();
+ uploadStorage.initializeUploadStorage();
  if(shutdown.stopping){shutdown.ready();return;}
  uploadOperator=await startUploadOperator(uploadBarrier);
  if(shutdown.stopping){shutdown.ready(undefined,uploadOperator);return;}
  const server=app.listen(PORT, () => {
   console.log(`✅ Server running on http://localhost:${PORT}`);
-  console.log(`📁 Uploads stored locally in: ${path.join(__dirname, "../uploads")}`);
+  console.log(JSON.stringify({event:'UPLOAD_STORAGE_READY',persistent:!!uploadStorage.selected.persistent,videoStagingPersistent:false}));
   console.log(`🔒 Security: Helmet.js enabled, Rate limiting active`);
 
   // Schema changes belong to separately authorized, explicit migration scripts.

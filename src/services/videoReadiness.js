@@ -23,5 +23,5 @@ function createVideoReadiness(client,options={}){
  return {read};
 }
 const shared=new WeakMap();
-function sharedVideoReadiness(client){if(!shared.has(client))shared.set(client,createVideoReadiness(client,{batchMs:1000}));return shared.get(client);}
+function sharedVideoReadiness(client){if(!shared.has(client))shared.set(client,createVideoReadiness(client,{batchMs:100}));return shared.get(client);}
 module.exports={createVideoReadiness,sharedVideoReadiness,classify,providerId};

@@ -4,7 +4,7 @@ const fs = require('fs');
 const { generateSecureFilename, createSecureFileFilter, postUploadValidation } = require('./secureUpload');
 
 // Ensure uploads directory exists
-const uploadDir = 'uploads/profile-images';
+const uploadDir = require('../config/uploadStorage').roots.image;
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }

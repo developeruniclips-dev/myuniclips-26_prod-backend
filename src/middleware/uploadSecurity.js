@@ -4,7 +4,7 @@ const multer = require('multer');
 const {shared:uploadBarrier,ticketKey}=require('../utils/uploadBarrier');
 const { generateSecureFilename, createSecureFileFilter, validateFileContent } = require('./secureUpload');
 const { logError } = require('../utils/safeLogging');
-const roots = Object.freeze({ image: path.resolve(__dirname, '../../uploads/profile-images'), taskCard: path.resolve(__dirname, '../../private-uploads/task-cards'), video: path.resolve(__dirname, '../../private-uploads/videos') });
+const {roots,sealUpload}=require('../config/uploadStorage');
 const policies = Object.freeze({
  image: { field:'profileImage', fields:['fname','lname','email','bio','favoriteSubject','favoriteFood','hobbies','avatarId','universityId','degreeProgramme'], fileSize:5*1024*1024, fieldSize:16*1024, concurrent:8, duration:120000 },
  taskCard: { field:'taskCard', fields:['countryId','universityId','university','degree','year'], fileSize:5*1024*1024, fieldSize:2048, concurrent:4, duration:120000 },
@@ -88,6 +88,7 @@ function createUpload(category, { root=roots[category], beforeFile, admission=ad
    try {
     if(Object.entries(req.body||{}).some(([key,value])=>!p.fields.includes(key)||typeof value!=='string'))throw new Error('Invalid fields');
     if(req.file&&!await validateFileContent(req.file.path,path.extname(req.file.filename)))throw new Error('Invalid content');
+    if(req.file)await sealUpload(req.file.path,category);
     if(req.aborted||res.destroyed){await state.finish();return;}
     next();
    }catch(error){await state.finish();uploadError(res,error);}
