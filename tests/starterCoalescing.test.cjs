@@ -13,3 +13,15 @@ test('shorter collection window preserves public key/waiter caps and provider re
  const shared=createSharedPublicRead({maxKeys:1,maxWaiters:2}),first=shared.run('one',()=>1),second=shared.run('one',()=>1);await a.rejects(shared.run('one',()=>1),e=>e.code==='READ_CAPACITY_UNAVAILABLE');await a.rejects(shared.run('two',()=>2),e=>e.code==='READ_CAPACITY_UNAVAILABLE');await Promise.all([first,second]);
  const adapter=syntheticVimeo(),limited=createVideoReadiness(adapter,{maxReads:1,batchMs:100});a.equal((await limited.read('https://vimeo.com/900124',{fresh:true})).state,'READY');const before=adapter.calls.length;a.equal((await limited.read('https://vimeo.com/900124',{fresh:true})).policyVerified,false);a.equal(adapter.calls.length,before);
 });
+
+test('shared fresh playback spaces repeated bursts per asset without reusing READY',async()=>{
+ let publicAsset=false;const starts=[],adapter=syntheticVimeo({beforeRequest:o=>{if(o.path.startsWith('/me?'))starts.push(Date.now());},state:()=>({public:publicAsset})}),readiness=sharedVideoReadiness(adapter),ref='https://vimeo.com/900126';
+ const first=await readiness.read(ref,{fresh:true});a.equal(first.state,'READY');publicAsset=true;
+ const later=Promise.all(Array.from({length:50},()=>readiness.read(ref,{fresh:true})));
+ await wait(150);a.equal(starts.length,1,'no extra provider verification during the spacing interval');
+ // A different asset must not inherit another video's cooldown or authorization.
+ publicAsset=false;const other=await readiness.read('https://vimeo.com/900127',{fresh:true});a.equal(other.state,'READY');publicAsset=true;
+ const denied=await later;a(denied.every(r=>r.state!=='READY'&&r.policyVerified===false));
+ a.equal(starts.length,3);a(starts[2]-starts[0]>=950,'repeat verification keeps the one-second spacing');
+ a(denied.every(r=>r.code==='PROVIDER_POLICY_MISMATCH'));
+});
