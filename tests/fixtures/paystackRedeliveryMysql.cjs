@@ -27,7 +27,7 @@ async function database(){
  a.equal(process.env.PAYSTACK_REDELIVERY_ISOLATED_TEST,'1');
  const net=require('net'),connect=net.Socket.prototype.connect;net.Socket.prototype.connect=function(...args){const first=Array.isArray(args[0])?args[0][0]:args[0],host=typeof first==='object'?first.host:typeof args[1]==='string'?args[1]:'localhost';a(['127.0.0.1','::1','localhost'].includes(host),'Fixture network is loopback only');return connect.apply(this,args);};
  const name='uniclips_redelivery_test_'+crypto.randomBytes(6).toString('hex');a(/^uniclips_redelivery_test_[a-f0-9]{12}$/.test(name));
- const options={host:'127.0.0.1',port:33317,user:'root',password:'',timezone:'Z',supportBigNumbers:true,bigNumberStrings:true};
+ const options={host:'127.0.0.1',port:Number(process.env.TASK6_ISOLATED_MYSQL_PORT||33317),user:'root',password:'',timezone:'Z',supportBigNumbers:true,bigNumberStrings:true};
  const admin=await mysql.createConnection(options);await admin.query('CREATE DATABASE '+name);const pool=mysql.createPool({...options,database:name,connectionLimit:10,queueLimit:30});
  pool.on('connection',c=>c.query("SET time_zone='+00:00'"));
  const fixture=fs.readFileSync(path.join(__dirname,'../paystackNigeria.phase2d.mysql.cjs'),'utf8');
@@ -67,7 +67,7 @@ function configuration(sc,meta){
 function brokenPool(pool,{afterWrite,afterCommit}={}){let fired=false;return {async getConnection(){const c=await pool.getConnection();let target=false;return new Proxy(c,{get(t,k){if(k==='query')return async(sql,args)=>{const text=typeof sql==='string'?sql:sql.sql,result=await t.query(sql,args);if(text.includes('INSERT INTO subject_purchases'))target=true;if(afterCommit==='event'&&text.startsWith('UPDATE paystack_ng_events'))target=true;if(!fired&&afterWrite&&text.includes(afterWrite)){fired=true;throw Error('SYNTHETIC_AFTER_WRITE');}return result;};if(k==='commit')return async()=>{await t.commit();if(!fired&&afterCommit&&target){fired=true;throw Error('SYNTHETIC_LOST_COMMIT_ACK');}};const v=t[k];return typeof v==='function'?v.bind(t):v;}});}};}
 async function workflow(db,{ledgerPool=db.pool,transportPool=db.pool}={}){
  const sc=await db.scope(),f=configuration(sc,db.meta),state={patch:{},records:new Map(),calls:[],failVerify:false};
- const store=pool=>createMysqlStore({pool,schemaMetadata:db.meta,resolveHistoricalSales:H.resolveHistoricalSales});
+ const store=pool=>createMysqlStore({pool,legalContracts:{bind:async()=>{}},legalConfirmations:{purchase:async()=>{}},schemaMetadata:db.meta,resolveHistoricalSales:H.resolveHistoricalSales});
  const transport=async(method,url,auth,body)=>{
   state.calls.push({method,url});if(method==='POST'){
    a.equal(url,'/transaction/initialize');const [[r]]=await db.pool.query('SELECT id FROM paystack_ng_orders WHERE reference=?',[body.reference]);

@@ -4,6 +4,8 @@ function createReleaseStripeProvider(stripe, frontendUrl) {
     const base = createStripeProvider(stripe, frontendUrl);
     return {
         ...base,
+        createPolicyRefund: (instruction, action) => stripe.refunds.create({charge:instruction.chargeId,amount:Number(action.amount_minor),metadata:{uniclipsAction:action.id}}, {idempotencyKey:`task6_refund_${action.id}`}),
+        retrievePolicyRefund: id => stripe.refunds.retrieve(id),
         createCheckout: (snapshot, signature, name) => {
             const metadata = { type: TYPE, snapshot: JSON.stringify(snapshot), signature };
             return stripe.checkout.sessions.create({ mode: 'payment', client_reference_id: snapshot.nonce,
@@ -17,7 +19,7 @@ function createReleaseStripeProvider(stripe, frontendUrl) {
             return require('../payments/boundedTransfers').findBoundedTransfers(stripe, group);
         },
         createReleaseTransfer: instruction => stripe.transfers.create({ amount: instruction.amountMinor, currency: 'eur',
-            destination: instruction.destination, source_transaction: instruction.chargeId, transfer_group: instruction.group,
+            destination: instruction.destination, ...(!instruction.policyNonce?{source_transaction:instruction.chargeId}:{}), transfer_group: instruction.group,
             metadata: { release: TYPE, purchaseId: String(instruction.purchaseId), instructionId: String(instruction.id) }
         }, { idempotencyKey: `lv_transfer_${instruction.id}_${instruction.purchaseId}` })
     };

@@ -51,7 +51,7 @@ async function database(){
    a.equal(auth,'Bearer '+f.secret);calls.push({method,url});
    if(method==='POST'){
     a.equal(body.amount,'150000');a.equal(body.currency,'NGN');const [[r]]=await pool.query('SELECT id FROM paystack_ng_orders WHERE reference=?',[body.reference]);
-    const s=require('../../src/services/paystackNigeria/store').createMysqlStore({pool,schemaMetadata:meta,resolveHistoricalSales:R.historicalResolver(f.config())});
+    const s=require('../../src/services/paystackNigeria/store').createMysqlStore({pool,legalContracts:{bind:async()=>{}},legalConfirmations:{purchase:async()=>{}},schemaMetadata:meta,resolveHistoricalSales:R.historicalResolver(f.config())});
     const o=await s.readOrder(r.id);records.set(o.reference,{o,email:body.email,id:String(9007199254740993n+BigInt(++providerSequence))});
     return {data:{status:true,data:{reference:o.reference,authorization_url:'https://checkout.paystack.com/fixture',access_code:'synthetic'}},digest:'a'.repeat(64)};
    }
@@ -59,7 +59,7 @@ async function database(){
   };
   const make=async()=>{const ctrl=R.createControl({env:f.env,pool,sourceDigest:()=>f.identity.source,
    wrapPool:()=>({query:pool.query.bind(pool),getConnection:pool.getConnection.bind(pool),async assertConnection(c){const [[r]]=await c.query('SELECT DATABASE() AS db');a(/^uniclips_redelivery_test_[a-f0-9]{12}$/.test(r.db));connectionsChecked++;}}),
-   createService:o=>require('../../src/services/paystackNigeria/checkoutService').createCheckoutService({...o,transport})});await ctrl.initialize();return ctrl;};
+   createService:o=>require('../../src/services/paystackNigeria/checkoutService').createCheckoutService({...o,transport,ledgerStore:require('../../src/services/paystackNigeria/store').createMysqlStore({pool:o.pool,schemaMetadata:meta,commercialEligibility:true,resolveHistoricalSales:R.historicalResolver(f.config()),transactionGuard:db=>o.writerPolicy.assertSafe(db),legalContracts:{bind:async()=>{}},legalConfirmations:{purchase:async()=>{}}})})});await ctrl.initialize();return ctrl;};
   const ctrl=await make(),payments=ctrl.publication(),readiness={async read(){if(waitReady){waitReady=false;await new Promise(r=>releaseReady=r);}return {state:'READY',policyVerified:true};}};
   const workflow=require('../../src/services/courseWorkflow').createCourseWorkflow(workflowPool,readiness,{payments});
   const actor=id=>({id,roles:[]}),submit=sc=>workflow.transition(actor(sc.scholarId),sc.offeringId,'submit');

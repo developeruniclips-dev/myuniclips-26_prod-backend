@@ -29,6 +29,11 @@ async function scholarEarnings(pool, scholarId) {
             releaseRecords.push({ ...row, ...instruction });
     }
     const releaseByPurchase = new Map(releaseRecords.map(r => [r.purchaseId, r]));
+    // Derive the new net liability; keep original sale/instruction rows immutable.
+    const prospective=releaseRecords.filter(r=>r.policyNonce);
+    if(prospective.length){const [effects]=await readBounded(pool,"SELECT order_id,SUM(scholar_minor) AS scholar_minor FROM task6_refund_effects WHERE provider='stripe-legacy' AND order_id IN (?) GROUP BY order_id",[prospective.map(r=>r.policyNonce)]),byOrder=new Map(effects.map(r=>[r.order_id,Number(r.scholar_minor)]));
+        for(const row of prospective){row.originalAmountMinor=row.amountMinor;row.refundAdjustmentMinor=byOrder.get(row.policyNonce)||0;if(!Number.isSafeInteger(row.refundAdjustmentMinor)||row.refundAdjustmentMinor<0||row.refundAdjustmentMinor>row.amountMinor)throw Error('Refund liability requires reconciliation');if(row.status!=='completed')row.amountMinor-=row.refundAdjustmentMinor;}
+    }
     const scopeCurrencies=new Map();for(const s of sales){const id=Number(s.subject_id);if(!scopeCurrencies.has(id))scopeCurrencies.set(id,new Set());scopeCurrencies.get(id).add(String(s.currency||'UNKNOWN').toUpperCase());}
     const mixedSubjects=new Set([...scopeCurrencies].filter(([,currencies])=>currencies.size>1).map(([id])=>id));
     const neutral=mixedSubjects.size||sales.some(s=>String(s.currency).toUpperCase()==='NGN')?await require('../coursePayments/reporting').purchaseEvidence(pool,sales):[];

@@ -19,7 +19,7 @@ const orderRow = row => row && ({ id: row.id, buyerId: number(row.buyer_id), sub
     createdAt: number(row.created_epoch) * 1000 });
 const orderColumns = '*,UNIX_TIMESTAMP(created_at) AS created_epoch';
 function limited(rows) { if (rows.length > MAX_BASELINE) fail('BASELINE_REVIEW_REQUIRED'); return rows; }
-function createMysqlStore({ pool, resolveHistoricalSales, schemaMetadata, transactionGuard, commercialEligibility=false } = {}) {
+function createMysqlStore({ pool, resolveHistoricalSales, schemaMetadata, transactionGuard, commercialEligibility=false, legalContracts=require('../../legal/contracts'), legalConfirmations=require('../../legal/confirmations') } = {}) {
     if (!pool || typeof pool.getConnection !== 'function' || typeof resolveHistoricalSales !== 'function') fail('STORE_DEPENDENCIES_REQUIRED');
     const compatibility = requireSchema(schemaMetadata);
     function transactionApi(db) {
@@ -66,6 +66,7 @@ function createMysqlStore({ pool, resolveHistoricalSales, schemaMetadata, transa
                 return orderRow(rows[0]);
             },
             async insertOrder(o) {
+                await legalContracts.bind(db,{provider:'paystack',orderId:o.id,buyerId:o.buyerId,subjectId:o.subjectId,scholarId:o.scholarId,operationId:o.legalOperationId,market:'NG'});
                 await query(`INSERT INTO paystack_ng_orders
                     (id,buyer_id,subject_id,scholar_id,merchant_account,environment,entity,idempotency_key,reference,currency,total_minor,policy_version,access_months,university_id,country_id,country_code,offering_revision,route_revision,created_at)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,FROM_UNIXTIME(?))`,
@@ -173,6 +174,7 @@ function createMysqlStore({ pool, resolveHistoricalSales, schemaMetadata, transa
             async complete(o, purchaseId) {
                 const [result] = await query("UPDATE paystack_ng_orders SET state='fulfilled',purchase_id=?,fulfilled_at=UTC_TIMESTAMP() WHERE id=? AND state='created'", [purchaseId,o.id]);
                 if (result.affectedRows !== 1) fail('ORDER_STATE_CHANGED');
+                await legalConfirmations.purchase(db,{provider:'paystack',orderId:o.id,purchaseId});
             },
         };
     }

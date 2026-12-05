@@ -31,7 +31,7 @@ async function loginPayload(db,user){
 async function passwordLogin(email,password){
  return transaction(async db=>{
   const[[user]]=await db.query('SELECT *, locked_until>NOW() AS account_locked FROM users WHERE email=? FOR UPDATE',[email]);
-  if(!user)return denied();
+  if(!user||user.closed_at)return denied();
   if(user.account_locked)return denied();
   const proof=await verifyPassword(password,user.password);
   if(!proof.valid){await failedAttempt(db,user);return denied();}
@@ -53,7 +53,7 @@ async function completeSecondFactor(challengeToken,proof){
  if(decoded.purpose!=='second-factor'||!Number.isSafeInteger(decoded.id)||typeof decoded.jti!=='string')return denied();
  return transaction(async db=>{
   const[[user]]=await db.query('SELECT *, locked_until>NOW() AS account_locked FROM users WHERE id=? FOR UPDATE',[decoded.id]);
-  if(!user||Number(user.two_factor_enabled)!==1||!S.equalHex(decoded.binding,S.challengeBinding(user)))return denied();
+  if(!user||user.closed_at||Number(user.two_factor_enabled)!==1||!S.equalHex(decoded.binding,S.challengeBinding(user)))return denied();
   const state=S.factorState(user.two_factor_backup_codes),challenge=state.challenge;
   if(!challenge||!S.equalHex(challenge.hash,S.digest(decoded.jti))||challenge.expires<=Date.now()||challenge.attempts>=5||user.account_locked)return denied();
   if(!S.consumeFactor(user,state,proof)){
@@ -71,7 +71,7 @@ async function refresh(raw){
  return transaction(async db=>{
   const[[user]]=await db.query('SELECT *, locked_until>NOW() AS account_locked, TIMESTAMPDIFF(SECOND,NOW(),refresh_token_expires) AS refresh_seconds, TIMESTAMPDIFF(SECOND,last_activity,NOW()) AS idle_seconds FROM users WHERE refresh_token=? FOR UPDATE',[verifier]);
   const timeout=require('../middleware/sessionTimeout').SESSION_TIMEOUT_MINUTES;
-  if(!user||!Number.isFinite(Number(user.refresh_seconds))||Number(user.refresh_seconds)<=0||user.idle_seconds==null||!Number.isFinite(Number(user.idle_seconds))||Number(user.idle_seconds)>timeout*60||user.account_locked)return{status:401,body:{message:'Invalid or expired refresh token'}};
+  if(!user||user.closed_at||!Number.isFinite(Number(user.refresh_seconds))||Number(user.refresh_seconds)<=0||user.idle_seconds==null||!Number.isFinite(Number(user.idle_seconds))||Number(user.idle_seconds)>timeout*60||user.account_locked)return{status:401,body:{message:'Invalid or expired refresh token'}};
   const roles=await rolesFor(db,user.id),newRaw=crypto.randomBytes(64).toString('hex'),newVerifier=S.refreshVerifier(newRaw),seconds=Math.min(S.ACCESS_SECONDS,Number(user.refresh_seconds));
   const token=S.signAccess({...user,refresh_token:newVerifier},roles,seconds);
   const[result]=await db.query('UPDATE users SET refresh_token=?, last_activity=NOW() WHERE id=? AND refresh_token=? AND refresh_token_expires>NOW()',[newVerifier,user.id,verifier]);
@@ -79,7 +79,7 @@ async function refresh(raw){
   return{status:200,body:{token,refreshToken:newRaw,expiresIn:seconds}};
  });
 }
-function validSession(user,claims){return user&&/^sha256:[a-f0-9]{64}$/.test(user.refresh_token||'')&&S.equalHex(claims.session,S.credentialBinding(user));}
+function validSession(user,claims){return user&&!user.closed_at&&/^sha256:[a-f0-9]{64}$/.test(user.refresh_token||'')&&S.equalHex(claims.session,S.credentialBinding(user));}
 async function lockedSession(claims,work){return transaction(async db=>{
  const[[user]]=await db.query('SELECT *, refresh_token_expires>NOW() AS refresh_valid, TIMESTAMPDIFF(SECOND,last_activity,NOW()) AS idle_seconds FROM users WHERE id=? FOR UPDATE',[claims.id]);
  if(!validSession(user,claims)||!user.refresh_valid||user.idle_seconds==null||Number(user.idle_seconds)>require('../middleware/sessionTimeout').SESSION_TIMEOUT_MINUTES*60)return{status:401,body:{message:'Session is no longer valid',code:'SESSION_REVOKED'}};

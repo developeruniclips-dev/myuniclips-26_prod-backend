@@ -16,8 +16,8 @@ const deny=(work,status)=>assert.rejects(work,e=>e.status===status);
 async function submit(){return leaseScope.run({connections:0},()=>service.transition(actor(7),1,'submit'));}
 async function publish(){return leaseScope.run({connections:0},()=>service.transition(actor(3),1,'publish',{confirmation:'PUBLISH COURSE 1',count:2}));}
 test.before(async()=>{
- const config={host:'127.0.0.1',port:33316,user:'root',password:'',database:'uniclips_course_workflow_test'};
- const admin=await mysql.createConnection({...config,database:undefined});await admin.query('CREATE DATABASE IF NOT EXISTS uniclips_course_workflow_test');await admin.end();actual=mysql.createPool({...config,connectionLimit:8});assert.equal((await actual.query('SELECT DATABASE() AS name'))[0][0].name,config.database);
+ const config={host:'127.0.0.1',port:Number(process.env.TASK6_ISOLATED_MYSQL_PORT||33316),user:'root',password:'',database:process.env.TASK6_ISOLATED_MYSQL_PORT?'uniclips_course_workflow_task6_test':'uniclips_course_workflow_test'};
+ const admin=await mysql.createConnection({...config,database:undefined});await admin.query('CREATE DATABASE IF NOT EXISTS `'+config.database+'`');await admin.end();actual=mysql.createPool({...config,connectionLimit:8});assert.equal((await actual.query('SELECT DATABASE() AS name'))[0][0].name,config.database);
  await actual.query('SET FOREIGN_KEY_CHECKS=0');const[tables]=await actual.query('SHOW TABLES');for(const row of tables){const name=Object.values(row)[0];assert.match(name,/^[a-z_]+$/);await actual.query('DROP TABLE '+name);}await actual.query('SET FOREIGN_KEY_CHECKS=1');
  for(const sql of [
  'CREATE TABLE users(id INT PRIMARY KEY,password VARCHAR(255),refresh_token VARCHAR(500),refresh_token_expires DATETIME,last_activity DATETIME,locked_until DATETIME,two_factor_enabled TINYINT,two_factor_secret VARCHAR(255),fname VARCHAR(30),lname VARCHAR(30))',

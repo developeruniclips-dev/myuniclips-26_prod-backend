@@ -16,7 +16,7 @@ const requestPasswordReset=async(req,res)=>{
   const raw=crypto.randomBytes(32).toString('hex'),verifier=S.digest(raw);
   const delivery=await L.transaction(async db=>{
    const[[user]]=await db.query('SELECT * FROM users WHERE email=? FOR UPDATE',[email]);
-   if(!user)return null;
+   if(!user||user.closed_at)return null;
    if((await L.rolesFor(db,user.id)).includes('SuperAdmin'))return null;
    const recipient=await S.normalizeEmail(user.email);if(!recipient)return null;
    await db.query('UPDATE users SET password_reset_token=?, password_reset_expires=DATE_ADD(NOW(), INTERVAL 30 MINUTE), reset_token_used=0 WHERE id=?',[verifier,user.id]);

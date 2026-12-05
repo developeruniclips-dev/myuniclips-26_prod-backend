@@ -47,7 +47,7 @@ function createServices({ store, provider, policy = createPolicy(), now = Date.n
                 lifetimeBaseline({purchases,ownAllocations,historicalProofs,...locked});await writerPolicy.assertSafe();return academic;
             });
         },
-        async createOrder({ buyerId, subjectId, scholarId, idempotencyKey, totalMinor = policy.totalMinor, currency = policy.currency }) {
+        async createOrder({ buyerId, subjectId, scholarId, idempotencyKey, legalOperationId, totalMinor = policy.totalMinor, currency = policy.currency }) {
             policy.assertEnabled(); [buyerId,subjectId,scholarId].forEach(id); amount(totalMinor,currency);
             if (buyerId === scholarId) fail('SELF_PURCHASE_BLOCKED');
             if (typeof idempotencyKey !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(idempotencyKey)) fail('INVALID_IDEMPOTENCY_KEY');
@@ -69,6 +69,7 @@ function createServices({ store, provider, policy = createPolicy(), now = Date.n
                     merchantAccount: policy.merchantAccount, environment: policy.environment, entity: policy.entity,
                     totalMinor: policy.totalMinor, currency: policy.currency, policyVersion: policy.version,
                     accessMonths: 5, state: 'created', createdAt: Math.floor(now()/1000)*1000, purchaseId: null };
+                o.legalOperationId=legalOperationId;
                 await tx.insertOrder(o);
                 return o; // No hosted checkout, provider call or initiation occurs.
             });

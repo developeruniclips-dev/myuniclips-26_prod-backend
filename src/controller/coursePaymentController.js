@@ -25,14 +25,15 @@ exports.earnings=run(async req=>({...await require('../services/payments/earning
 exports.checkout=async(req,res)=>{try{
  const ids=routing.checkoutInput(req.body),o=await catalogueReads.run(String(req.user.id),()=>routing.offering(pool,ids.subjectId,ids.scholarId));
  if(req.body.contextVersion&&req.body.contextVersion!==o.payment.contextVersion)throw routing.error('PAYMENT_CONTEXT_CHANGED');
+ await require('../legal/purchase').admit(pool,req,o);
  if(o.payment.provider==='paystack'){
   if(o.payment.unavailableCode!=='PAYSTACK_CHECKOUT_DISABLED')throw routing.error('OFFERING_UNAVAILABLE');
   const ng=require('../services/paystackNigeria/runtime').paymentRuntime();if(!ng.enabled)throw routing.error('PAYSTACK_CHECKOUT_DISABLED');
   if(!req.body.contextVersion)throw routing.error('PAYMENT_CONTEXT_REQUIRED',400);
-  return res.json(await ng.checkout({...ids,buyerId:req.user.id,idempotencyKey:req.body.idempotencyKey}));
+  return res.json(await ng.checkout({...ids,buyerId:req.user.id,idempotencyKey:req.body.idempotencyKey,legalOperationId:req.body.operationId}));
  }
  if(!o.payment.checkoutEnabled||o.payment.provider!=='stripe')throw routing.error('STRIPE_UNAVAILABLE');
- res.json(await require('../services/paymentRelease').paymentRuntime().payments.createOrder(req.user.id,o.subjectId,o.scholarId));
+ res.json(await require('../services/paymentRelease').paymentRuntime().payments.createOrder(req.user.id,o.subjectId,o.scholarId,req.body.operationId));
  }catch(e){failure(res,e);}};
 exports.verify=async(req,res)=>{try{
  if(!req.body||Object.keys(req.body).join(',')!=='orderId'||typeof req.body.orderId!=='string'||!/^[a-f0-9-]{36}$/.test(req.body.orderId))throw routing.error('INVALID_ORDER',400);

@@ -41,7 +41,7 @@ async function attachPayments(db,rows,options){
  return rows.map(row=>{const matches=grouped.get((row.subject_id??row.id)+':'+(row.scholar_user_id??row.scholar_id))||[];const context=matches.length===1?matches[0]:null;return {...row,university_country_code:context?.university_country_code??null,payment:paymentDecision(context,options)};});
 }
 function checkoutInput(body={}){
- if(Object.keys(body).some(k=>!['subjectId','scholarId','idempotencyKey','contextVersion'].includes(k)))throw error('CLIENT_PAYMENT_OVERRIDE',400);
+ if(Object.keys(body).some(k=>!['subjectId','scholarId','idempotencyKey','contextVersion','legalAcceptance','operationId'].includes(k)))throw error('CLIENT_PAYMENT_OVERRIDE',400);
  if(!validId(body.subjectId)||!validId(body.scholarId))throw error('INVALID_OFFERING',400);
  return {subjectId:Number(body.subjectId),scholarId:Number(body.scholarId)};
 }

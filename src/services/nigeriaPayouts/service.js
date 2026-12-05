@@ -104,22 +104,23 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
  }
  async function propose(claims,input){
   const id=S.uuid(input.requestKey),scholarId=S.minor(input.scholarId),amount=S.minor(input.amountMinor);
-  if(Object.keys(input).some(k=>!['requestKey','scholarId','amountMinor'].includes(k)))S.fail('INPUT_INVALID',400);
+  if(Object.keys(input).some(k=>!['requestKey','scholarId','amountMinor','finalSettlement'].includes(k)))S.fail('INPUT_INVALID',400);
+  if(input.finalSettlement!==undefined&&input.finalSettlement!==true)S.fail('INPUT_INVALID',400);
   return tx(async db=>{
    const a=await S.actor(db,claims,['Admin','SuperAdmin']);if(!policy)S.fail('POLICY_UNAPPROVED',503);await assertExecution(db);await recordPolicy(db);
    if(a.id===scholarId)S.fail('SELF_AUTHORIZATION',403);const ac=await account(db,scholarId);if(ac.security_hold)S.fail('SECURITY_HOLD');await S.scholar(db,scholarId);
-   const prior=await one(db,'SELECT * FROM ng_payouts WHERE request_key=?',[id]);if(prior){if(prior.scholar_id!==scholarId||Number(prior.amount_minor)!==amount||prior.proposed_by!==a.id)S.fail('IDEMPOTENCY_CONFLICT');return publicPayout(prior);}
-   const d=await destination(db,scholarId),c=await safeCensus(db,scholarId);if(amount<policy.minimumMinor||amount>c.availableMinor)S.fail('INSUFFICIENT_AVAILABLE_EARNINGS');
+   const prior=await one(db,'SELECT * FROM ng_payouts WHERE request_key=?',[id]);if(prior){if(prior.scholar_id!==scholarId||Number(prior.amount_minor)!==amount||prior.proposed_by!==a.id||!!(typeof prior.policy_snapshot==='string'?JSON.parse(prior.policy_snapshot):prior.policy_snapshot)?.finalSettlement!==(input.finalSettlement===true))S.fail('IDEMPOTENCY_CONFLICT');return publicPayout(prior);}
+   const d=await destination(db,scholarId),c=await safeCensus(db,scholarId);const finalSettlement=await require('../../legal/finalSettlement').proposal(db,{scholarId,amount,available:c.availableMinor,minimum:policy.minimumMinor,requested:input.finalSettlement});if((amount<policy.minimumMinor&&!finalSettlement)||amount>c.availableMinor)S.fail('INSUFFICIENT_AVAILABLE_EARNINGS');
    const reference='ucng_'+crypto.randomBytes(16).toString('hex');
-   await insertProposal(db,{id,reference,scholarId,d,amount,actor:a.id});
+   await insertProposal(db,{id,reference,scholarId,d,amount,actor:a.id,finalSettlement});
    const p=await one(db,'SELECT * FROM ng_payouts WHERE id=?',[id]);await event(db,p,a.id,'payout_proposed',{amountMinor:amount,destinationId:d.id});return publicPayout(p);
   });
  }
- async function insertProposal(db,{id,reference,scholarId,d,amount,actor=null,batch=null,scheduled=null}){
+ async function insertProposal(db,{id,reference,scholarId,d,amount,actor=null,batch=null,scheduled=null,finalSettlement=null}){
   const feeBudget=require('./fees').budget(amount,policy,now());
-  await db.query("INSERT INTO ng_payouts(id,request_key,reference,scholar_id,merchant,environment,entity,provider,currency,destination_id,destination_revision,recipient_code,destination_fingerprint,bank_name,account_last4,amount_minor,fee_budget_minor,policy_digest,release_digest,state,proposed_by,batch_id,scheduled_date,policy_snapshot,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'paystack','NGN',?,?,?,?,?,?,?,?,?,?,'proposed',?,?,?,?,?,?)",[id,id,reference,scholarId,context.merchant,context.environment,context.entity,d.id,d.revision,d.recipient_code,d.fingerprint,d.bank_name,d.account_last4,amount,feeBudget,policy.digest,config.releaseDigest,actor,batch,scheduled,JSON.stringify(policy),now(),now()]);
+  await db.query("INSERT INTO ng_payouts(id,request_key,reference,scholar_id,merchant,environment,entity,provider,currency,destination_id,destination_revision,recipient_code,destination_fingerprint,bank_name,account_last4,amount_minor,fee_budget_minor,policy_digest,release_digest,state,proposed_by,batch_id,scheduled_date,policy_snapshot,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'paystack','NGN',?,?,?,?,?,?,?,?,?,?,'proposed',?,?,?,?,?,?)",[id,id,reference,scholarId,context.merchant,context.environment,context.entity,d.id,d.revision,d.recipient_code,d.fingerprint,d.bank_name,d.account_last4,amount,feeBudget,policy.digest,config.releaseDigest,actor,batch,scheduled,JSON.stringify(finalSettlement?{...policy,finalSettlement}:policy),now(),now()]);
  }
- const publicPayout=p=>({id:p.id,reference:p.reference,scholarId:p.scholar_id,batchId:p.batch_id,scheduledDate:p.scheduled_date,policyDigest:p.policy_digest,amountMinor:S.minor(p.amount_minor),currency:p.currency,state:p.state,version:Number(p.version),bankName:p.bank_name,accountLast4:p.account_last4,feeMinor:p.actual_fee_minor==null?null:S.minor(p.actual_fee_minor,true),bankReceiptState:p.bank_receipt_state,createdAt:p.created_at,updatedAt:p.updated_at});
+ const publicPayout=p=>({id:p.id,reference:p.reference,scholarId:p.scholar_id,batchId:p.batch_id,scheduledDate:p.scheduled_date,policyDigest:p.policy_digest,finalSettlement:!!(typeof p.policy_snapshot==='string'?JSON.parse(p.policy_snapshot):p.policy_snapshot)?.finalSettlement,amountMinor:S.minor(p.amount_minor),currency:p.currency,state:p.state,version:Number(p.version),bankName:p.bank_name,accountLast4:p.account_last4,feeMinor:p.actual_fee_minor==null?null:S.minor(p.actual_fee_minor,true),bankReceiptState:p.bank_receipt_state,createdAt:p.created_at,updatedAt:p.updated_at});
  function payoutScope(p){if(!p||p.merchant!==context.merchant||p.environment!==context.environment||p.entity!==context.entity||p.provider!=='paystack'||p.currency!=='NGN')S.fail('TRANSFER_SCOPE');return p;}
  async function lockedPayout(db,id){S.uuid(id);const p=await one(db,'SELECT * FROM ng_payouts WHERE id=?',[id]);if(!p)S.fail('NOT_FOUND',404);payoutScope(p);await account(db,p.scholar_id);return payoutScope(await one(db,'SELECT * FROM ng_payouts WHERE id=? FOR UPDATE',[id]));}
  function version(p,input){if(Number(input.version)!==Number(p.version))S.fail('STATE_CHANGED');if(input.confirmation!==`PAYOUT ${p.id} ${p.amount_minor} NGN ${p.account_last4}`)S.fail('CONFIRMATION_REQUIRED',400);}
@@ -129,6 +130,7 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
    // Account first for every financial mutation; all allocation consumption serializes here.
    await admitted(db,claims,'authorize',input,token,p.scholar_id);version(p,input);
    if(p.state!=='proposed'||p.policy_digest!==policy.digest||p.release_digest!==config.releaseDigest)S.fail('STATE_CHANGED');
+   await require('../../legal/finalSettlement').recheck(db,p,typeof p.policy_snapshot==='string'?JSON.parse(p.policy_snapshot):p.policy_snapshot);
    const d=await destination(db,p.scholar_id);if(d.id!==p.destination_id||d.revision!==p.destination_revision||d.fingerprint!==p.destination_fingerprint||d.recipient_code!==p.recipient_code)S.fail('DESTINATION_CHANGED');
    const c=await safeCensus(db,p.scholar_id);if(c.availableMinor<Number(p.amount_minor))S.fail('INSUFFICIENT_AVAILABLE_EARNINGS');
    let remaining=Number(p.amount_minor);for(const r of c.allocations){const n=Math.min(remaining,r.availableMinor);if(n){await db.query('INSERT INTO ng_payout_items(payout_id,order_id,amount_minor) VALUES(?,?,?)',[p.id,r.orderId,n]);remaining-=n;}if(!remaining)break;}
@@ -149,6 +151,7 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
    const a=await S.actor(db,claims,['SuperAdmin']),p=await lockedPayout(db,input.payoutId);await admitted(db,claims,action,input,token,p.scholar_id);version(p,input);
    const snapshot=typeof p.policy_snapshot==='string'?JSON.parse(p.policy_snapshot):p.policy_snapshot;
    if(!snapshot||snapshot.digest!==p.policy_digest||p.state!==(otp===undefined?'reserved':'otp')||otp===undefined&&p.attempted_at)S.fail('NO_BLIND_RETRY');
+   await require('../../legal/finalSettlement').recheck(db,p,snapshot);
    if(snapshot.frequency==='twice-monthly'){
     const C=require('./calendar'),today=C.lagosDate(now());if(C.calendar(snapshot.calendar).workingDate(today)!==today)S.fail('NON_WORKING_DAY');
     if(require('./fees').budget(Number(p.amount_minor),snapshot,now())>Number(p.fee_budget_minor))S.fail('FEE_SCHEDULE_REVIEW_REQUIRED');

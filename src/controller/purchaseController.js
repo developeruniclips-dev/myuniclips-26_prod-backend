@@ -9,7 +9,7 @@ const paymentError = (res, error) => {
   return res.status(error.status || 503).json({ message: error.status ? error.message : 'Unable to verify payment. Please retry or contact support.' });
 };
 const createCheckoutSession = async (req, res) => {
-  try { const o=await require('../utils/readCapacity').catalogueReads.run(String(req.user.id),()=>require('../services/coursePayments/routing').requireStripeOffering(pool,req.body)); res.json(await paymentRuntime().payments.createOrder(req.user.id,o.subjectId,o.scholarId)); }
+  try { const o=await require('../utils/readCapacity').catalogueReads.run(String(req.user.id),()=>require('../services/coursePayments/routing').requireStripeOffering(pool,req.body)); await require('../legal/purchase').admit(pool,req,o); res.json(await paymentRuntime().payments.createOrder(req.user.id,o.subjectId,o.scholarId,req.body.operationId)); }
   catch (error) { paymentError(res, error); }
 };
 const handleCheckoutSuccess = async (req, res) => {

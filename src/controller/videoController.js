@@ -42,7 +42,10 @@ const uploadVideo = async (req, res) => {
     if (req.body.subjectId !== undefined && Number(req.body.subjectId) !== subjectId) fail(400, 'Upload course does not match the authorized target');
     const sequence = await withCourseLock(pool, scholarId, subjectId, async db => {
       await db.beginTransaction();
-      try{reservation=await courseWorkflow.reserve(db,scholarId,subjectId,req.file.size);await db.commit();return reservation.sequence;}
+      try{
+       const [[country]]=await db.query('SELECT c.code FROM subjects s JOIN universities u ON u.id=s.university_id JOIN countries c ON c.id=u.country_id WHERE s.id=?',[subjectId]);
+       await require('../legal/admission').createAdmission().reserveUpload(db,{userId:scholarId,operationId:req.body.operationId,acceptance:req.body.legalAcceptance,market:country?.code,target:String(subjectId)});
+       reservation=await courseWorkflow.reserve(db,scholarId,subjectId,req.file.size);await db.commit();return reservation.sequence;}
       catch(error){await db.rollback();throw error;}
     });
     // The advisory lock and its connection have been released before provider I/O.
@@ -66,6 +69,8 @@ const uploadVideo = async (req, res) => {
       await db.beginTransaction();try{
       await db.query(`INSERT INTO videos (scholar_user_id, subject_id, title, description, video_url, price, is_free, sequence_index)
         VALUES (?, ?, ?, ?, ?, 0, 1, ?)`, [scholarId, subjectId, title, description, videoUrl, currentSequence]);
+      await db.query("UPDATE legal_operations SET state='completed',associated_id=?,completed_at=UTC_TIMESTAMP(3) WHERE operation_id=? AND user_id=? AND state='admitted'",[videoUrl,req.body.operationId,scholarId]);
+      await require('../legal/confirmations').acceptance(db,scholarId,'upload',req.body.operationId);
       await courseWorkflow.finish(db,reservation);await db.commit();
       }catch(error){await db.rollback();throw error;}
     });

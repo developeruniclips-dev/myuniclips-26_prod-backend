@@ -1,0 +1,8 @@
+{
+  "verified": false,
+  "accountController": "UniClips Oy",
+  "markets": {
+    "FI": {"name": "UniClips Oy", "address": "Otavankatu 20, 11130 Riihimäki, Finland", "registrationId": "3553891-9"},
+    "NG": {"name": "UniClips Nigeria Limited", "address": "Bello Aniyera Street, Ijede, Ikorodu, Lagos, Nigeria", "registrationId": "9970559"}
+  }
+}

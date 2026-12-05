@@ -47,7 +47,7 @@ function createReleaseService({ pool, provider, signingSecret }) {
             context.degree !== row.degree_programmes || !offering || !content) fail('Course offering is not available.');
         return { ...row, destination: context.stripe_account_id || null };
     }
-    async function createOrder(buyerId, subjectId, scholarId) {
+    async function createOrder(buyerId, subjectId, scholarId, legalOperationId) {
         if (![buyerId, subjectId, scholarId].every(positive)) fail('Invalid offering.', 400);
         if (same(buyerId, scholarId)) fail('You already own this course.', 400);
         return locked(`lv_checkout:${key(`${buyerId}:${subjectId}:${scholarId}`)}`, async db => {
@@ -58,17 +58,34 @@ function createReleaseService({ pool, provider, signingSecret }) {
             if (existing) fail('This course has already been purchased.');
             const amount = toMinor(offering.bundle_price, 'EUR');
             if (amount < 50) fail('This offering has no valid paid price.');
+            const operation=require('../../legal/service').uuid(legalOperationId);
+            const [[attempt]]=await db.query('SELECT * FROM legal_operations WHERE operation_id=?',[operation]);
+            if(attempt){
+                if(Number(attempt.user_id)!==Number(buyerId)||attempt.context!=='checkout'||attempt.target!==`${subjectId}:${scholarId}`)fail('Checkout operation conflicts with its original request.');
+                if(attempt.state!=='completed')fail('Checkout result is uncertain; reconcile the original operation before another attempt.');
+                const evidence=await provider.evidence(attempt.associated_id),saved=ticket(evidence.session);
+                if(evidence.session.id!==attempt.associated_id||!same(saved.buyerId,buyerId)||!same(saved.subjectId,subjectId)||!same(saved.scholarId,scholarId)||!same(saved.universityId,offering.university_id)||saved.amountMinor!==amount||saved.destination!==offering.destination||evidence.identity.account!==saved.account||evidence.identity.livemode!==saved.livemode||typeof evidence.session.url!=='string')fail('Checkout requires reconciliation.');
+                return{sessionId:evidence.session.id,url:evidence.session.url,amount:decimal(amount),currency:'EUR'};
+            }
             const identity = await provider.identity();
             if (!identity.account || typeof identity.livemode !== 'boolean') fail('Cannot verify payment provider.', 503);
             const snapshot = { version: 1, nonce: randomUUID(), buyerId: Number(buyerId), subjectId: Number(subjectId), scholarId: Number(scholarId),
                 universityId: Number(offering.university_id), amountMinor: amount, currency: 'EUR', account: identity.account,
                 livemode: identity.livemode, destination: offering.destination };
             if (JSON.stringify(snapshot).length > 500) fail('Payment context is too long.', 503);
+            snapshot.financialPolicyVersion=require('../../legal/financialPolicy').VERSION;
+            if (JSON.stringify(snapshot).length > 500) fail('Payment context is too long.', 503);
+            await db.beginTransaction();try{
+                await require('../../legal/contracts').bind(db,{provider:'stripe-legacy',orderId:snapshot.nonce,buyerId:Number(buyerId),subjectId:Number(subjectId),scholarId:Number(scholarId),operationId:operation,market:'FI'});
+                await db.query("INSERT INTO legal_operations(operation_id,user_id,context,target,state,associated_id,created_at) VALUES(?,?,'checkout',?,'admitted',?,UTC_TIMESTAMP(3))",[operation,buyerId,`${subjectId}:${scholarId}`,snapshot.nonce]);
+                await db.commit();
+            }catch(error){await db.rollback();throw error;}
             const session = await provider.createCheckout(snapshot, signature(snapshot), offering.name);
+            await db.query("UPDATE legal_operations SET state='completed',associated_id=?,completed_at=UTC_TIMESTAMP(3) WHERE operation_id=? AND state='admitted'",[session.id,operation]);
             return { sessionId: session.id, url: session.url, amount: decimal(amount), currency: 'EUR' };
         });
     }
-    function evidenceMatches(evidence, snapshot, sessionId) {
+    function evidenceMatches(evidence, snapshot, sessionId, reconciledRefund=0) {
         const { session: s, identity, payment: p, charge } = evidence;
         if (s.id !== sessionId || identity.account !== snapshot.account || identity.livemode !== snapshot.livemode ||
             s.livemode !== snapshot.livemode || s.mode !== 'payment' || s.client_reference_id !== snapshot.nonce ||
@@ -78,7 +95,7 @@ function createReleaseService({ pool, provider, signingSecret }) {
             p.livemode !== snapshot.livemode || p.metadata?.type !== TYPE || p.metadata?.snapshot !== s.metadata.snapshot ||
             p.metadata?.signature !== s.metadata.signature || !charge?.id || !charge.paid || charge.payment_intent !== p.id ||
             charge.amount !== snapshot.amountMinor || charge.currency?.toUpperCase() !== 'EUR' || charge.livemode !== snapshot.livemode ||
-            !Number.isSafeInteger(charge.created) || charge.created <= 0 || charge.amount_refunded > 0 || charge.disputed)
+            !Number.isSafeInteger(charge.created) || charge.created <= 0 || Number(charge.amount_refunded||0) !== reconciledRefund || charge.disputed)
             fail('Successful payment could not be verified.');
         return true;
     }
@@ -134,6 +151,12 @@ function createReleaseService({ pool, provider, signingSecret }) {
                 const instruction = { kind: TYPE, purchaseId: insert.insertId, sessionId, paymentId: evidence.payment.id, chargeId: evidence.charge.id,
                     group: `lv_${snapshot.nonce}`, amountMinor: share.scholar, grossMinor: snapshot.amountMinor, currency: 'EUR', rate: share.rate,
                     ordinal, destination: snapshot.destination, account: snapshot.account, livemode: snapshot.livemode };
+                if(snapshot.financialPolicyVersion){
+                    const contract=await require('../../legal/contracts').read(db,'stripe-legacy',snapshot.nonce);
+                    if(!contract||contract.policy_version!==snapshot.financialPolicyVersion)fail('Prospective contract requires reconciliation.');
+                    instruction.policyNonce=snapshot.nonce;
+                    await require('../../legal/confirmations').purchase(db,{provider:'stripe-legacy',orderId:snapshot.nonce,purchaseId:insert.insertId});
+                }
                 await db.query("INSERT INTO scholar_payouts (scholar_user_id,amount,currency,status,description) VALUES (?,?,'eur','pending',?)",
                     [snapshot.scholarId, decimal(share.scholar), JSON.stringify(instruction)]);
                 const response = await result(db, { id: insert.insertId, subject_id: snapshot.subjectId, scholar_id: snapshot.scholarId });
@@ -143,7 +166,7 @@ function createReleaseService({ pool, provider, signingSecret }) {
     }
     function transferMatches(t, instruction) {
         return /^tr_[a-zA-Z0-9_]+$/.test(t.id || '') && t.amount === instruction.amountMinor && t.currency?.toUpperCase() === 'EUR' && t.destination === instruction.destination &&
-            t.source_transaction === instruction.chargeId && t.transfer_group === instruction.group && !t.reversed &&
+            (instruction.policyNonce?!t.source_transaction:t.source_transaction === instruction.chargeId) && t.transfer_group === instruction.group && !t.reversed &&
             t.metadata?.release === TYPE && same(t.metadata?.instructionId, instruction.id) && same(t.metadata?.purchaseId, instruction.purchaseId);
     }
     async function transferOrder(orderId) {
@@ -159,13 +182,24 @@ function createReleaseService({ pool, provider, signingSecret }) {
             if (!['pending', 'uncertain'].includes(row.status)) return { state: row.status, reason: 'manual_reconciliation_required' };
             if (!instruction.destination) return { state: 'pending', reason: 'payout_setup_required' };
             const [[purchase]] = await db.query('SELECT * FROM subject_purchases WHERE id=?', [purchaseId]);
+            const position=instruction.policyNonce?await finance.position(db,instruction):null;
+            if(position?.held)return{state:'pending',reason:'refund_review_required'};
+            const originalAmount=instruction.amountMinor;
+            if(position)instruction.amountMinor=position.amountMinor;
+            if(position&&instruction.amountMinor===0)return{state:'cancelled',reason:'confirmed_refund_no_remaining_earnings'};
+            if(instruction.policyNonce){
+                const contract=await require('../../legal/contracts').read(db,'stripe-legacy',instruction.policyNonce);
+                if(!contract)fail('Prospective contract requires reconciliation.');
+                const due=require('../../legal/financialPolicy').finnishSchedule(purchase?.created_at,contract.snapshot.FI.calendar);
+                if(Date.now()<new Date(due.notBefore).getTime())return{state:'pending',reason:'scheduled_holding_period',scheduledDate:due.bankingDate};
+            }
             const [[scholar]] = await db.query('SELECT stripe_account_id,approved FROM scholar_profile WHERE user_id=?', [row.scholar_user_id]);
             if (!purchase || !same(purchase.scholar_id, row.scholar_user_id) || purchase.transaction_id !== instruction.paymentId ||
                 purchase.currency?.toUpperCase() !== 'EUR' || toMinor(purchase.amount, 'EUR') !== instruction.grossMinor ||
-                toMinor(row.amount, 'EUR') !== instruction.amountMinor || !scholar?.approved || scholar.stripe_account_id !== instruction.destination)
+                toMinor(row.amount, 'EUR') !== originalAmount || !scholar?.approved || scholar.stripe_account_id !== instruction.destination)
                 fail('Transfer ownership/allocation requires review.');
             const evidence = await provider.evidence(instruction.sessionId), snapshot = ticket(evidence.session);
-            if (!evidenceMatches(evidence, snapshot, instruction.sessionId) || !same(snapshot.buyerId, purchase.buyer_user_id) ||
+            if (!evidenceMatches(evidence, snapshot, instruction.sessionId,position?.refundedGross||0) || !same(snapshot.buyerId, purchase.buyer_user_id) ||
                 !same(snapshot.subjectId, purchase.subject_id) || !same(snapshot.scholarId, purchase.scholar_id) ||
                 instruction.account !== snapshot.account || instruction.livemode !== snapshot.livemode || instruction.chargeId !== evidence.charge.id ||
                 instruction.destination !== snapshot.destination || instruction.group !== `lv_${snapshot.nonce}`) fail('Transfer payment requires review.');
@@ -207,6 +241,8 @@ function createReleaseService({ pool, provider, signingSecret }) {
         if (!purchase) fail('Order not found.', 404);
         return result(pool, purchase);
     }
-    return { payments: { createOrder, verifySession, orderStatus }, transferOrder, handleEvent };
+    const finance=require('../../legal/legacyFinance').install({pool,provider,locked,ticket});
+    async function processDue(afterId=0){const batch=await finance.due(afterId),results=[];for(const id of batch.references)results.push({orderId:id,...await transferOrder(id)});return{results,nextCursor:batch.nextCursor};}
+    return { payments: { createOrder, verifySession, orderStatus }, transferOrder, processDue, finance, handleEvent };
 }
 module.exports = { createReleaseService, TYPE };

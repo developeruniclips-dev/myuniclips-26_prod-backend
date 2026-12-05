@@ -7,65 +7,26 @@ const { logError } = require('../utils/safeLogging');
 
 const { passwordErrors: validatePassword, normalizeEmail, passwordInput } = require('../utils/authSecurity');
 
-const userRegister = async (req, res) => {
-    try {
-        const {fname, lname, password, isScholar, scholarData} = req.body;
-        const email = await normalizeEmail(req.body.email);
-        if (!email) return res.status(400).json({message:'Valid email is required'});
-
-        // Validate password strength
-        const passwordErrors = validatePassword(password);
-        if (passwordErrors.length > 0) {
-            return res.status(400).json({
-                message: `Password must contain: ${passwordErrors.join(", ")}`
-            });
-        }
-
-        const [existing] = await UserModel.findByEmail(email);
-        if (existing.length > 0) {
-            return res.status(400).json({message: 'User already exists'});
-        }
-
-        // Use Argon2id for password hashing (more secure than bcrypt)
-        const hashedPassword = await hashPassword(password);
-
-        const [result] = await UserModel.create(fname, lname, email, hashedPassword, isScholar);
-
-        const userId = result.insertId;
-
-        // assign default role -> learner = 2
-        await UserRoleModel.assignRole(userId, 2);
-
-        // Add scholar role + profile if needed
-        if (isScholar && scholarData) {
-            await UserRoleModel.assignRole(userId, 3); 
-            const { university, degree, year} = scholarData;
-            await ScholarProfileModel.create(userId, university, degree, year);
-        }
-
-        // Fetch newly created user
-        const [userRow] = await UserModel.findById(userId);
-        const [scholarRow] = await ScholarProfileModel.findByUserId(userId);
-
-        const user = userRow[0];
-
-        const lifecycle = require('../services/authLifecycle');
-        const issued = await lifecycle.transaction(async db => {
-            const [[current]] = await db.query('SELECT * FROM users WHERE id=? FOR UPDATE',[userId]);
-            const roles = await lifecycle.rolesFor(db,userId);
-            return lifecycle.session(db,current,roles);
-        });
-
-        res.status(201).json({
-            message: "User registered successfully",
-            user: userResponse(user, scholarRow.length > 0 ? { scholarProfile: scholarRow[0] } : {}),
-            ...issued
-        });
-
-    } catch (error) {
-        logError("Error registering user:", error);
-        res.status(500).json({ message: "Server error registering user" });
-    }
+const userRegister = async (req,res) => {
+ try {
+  const {fname,lname,password}=req.body,email=await normalizeEmail(req.body.email);
+  if(!email||validatePassword(password).length)return res.status(400).json({message:'Valid account information is required'});
+  if(req.body.isScholar||req.body.scholarData)return res.status(400).json({message:'Apply through the Scholar application after registration'});
+  if(req.body.ageEligible16!==true)return res.status(400).json({message:'Registration is available to individuals aged 16 and above',code:'AGE_ELIGIBILITY_REQUIRED'});
+  const admission=require('../legal/admission').createAdmission();admission.entity('ACCOUNT');
+  const legal=require('../legal/service');legal.packet(req.body.legalAcceptance);legal.uuid(req.body.operationId);
+  const hashed=await hashPassword(password),lifecycle=require('../services/authLifecycle');
+  const result=await lifecycle.transaction(async db=>{
+   const [[existing]]=await db.query('SELECT id FROM users WHERE email=? FOR UPDATE',[email]);
+   if(existing)throw Object.assign(Error('Account already exists'),{status:409});
+   const [created]=await db.query('INSERT INTO users(fname,lname,email,password,isScholar) VALUES(?,?,?,?,0)',[fname,lname,email,hashed]);
+   await db.query('INSERT INTO user_roles(user_id,role_id) VALUES(?,2)',[created.insertId]);
+   await db.query('INSERT INTO legal_registration_assertions(user_id,eligible_16_plus,recorded_at) VALUES(?,1,UTC_TIMESTAMP(3))',[created.insertId]);
+   await admission.record(db,{userId:created.insertId,documentId:'learner',context:'registration',operationId:req.body.operationId,acceptance:req.body.legalAcceptance,market:'ACCOUNT',target:'account-rules:2,6'});
+   const [[user]]=await db.query('SELECT * FROM users WHERE id=?',[created.insertId]);
+   return{user:userResponse(user),...await lifecycle.session(db,user,['Learner'])};
+  });res.status(201).json({message:'User registered successfully',...result});
+ }catch(error){logError('Registration failed',error);res.status(error.status||503).json({message:error.status?error.message:'Unable to register',code:error.code||'REGISTRATION_UNAVAILABLE'});}
 };
 
 const login = async (req, res) => {
@@ -127,6 +88,9 @@ const becomeScholar = async (req, res) => {
             const [duplicates] = await connection.query('SELECT id FROM scholar_profile WHERE user_id=?', [userId]);
             if (duplicates.length) { await connection.rollback(); return res.status(400).json({message:'You have already applied to become a scholar'}); }
             await connection.query('INSERT INTO scholar_profile (user_id, university, degree, year, task_card_url) VALUES (?, ?, ?, ?, ?)', [userId, university, degree, parseInt(year), taskCardUrl]);
+            const [[country]]=await connection.query('SELECT code FROM countries WHERE id=?',[selected.country_id]);
+            await require('../legal/admission').createAdmission().record(connection,{userId,documentId:'scholar',context:'application',operationId:req.body.operationId,acceptance:req.body.legalAcceptance,market:country?.code,target:'scholar-application'});
+            await require('../legal/confirmations').acceptance(connection,userId,'application',req.body.operationId);
             await connection.query('UPDATE users SET isScholar = 1 WHERE id = ?', [userId]);
             await connection.query('INSERT IGNORE INTO user_roles (user_id, role_id) VALUES (?, ?)', [userId, 3]);
             committing = true;
