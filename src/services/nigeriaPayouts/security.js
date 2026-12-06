@@ -20,7 +20,7 @@ async function scholar(db,id){
 function policy(raw){
  if(raw==null)return null;
  // No business defaults. Only explicitly owner-approved, manual platform-fee policies are supported.
- if(raw.ownerApproved!==true||!['manual','twice-monthly'].includes(raw.frequency)||raw.feeBearer!=='platform'||!Number.isSafeInteger(raw.holdDays)||raw.holdDays<0||raw.holdDays>3650||!Number.isSafeInteger(raw.minimumMinor)||raw.minimumMinor<0||!Number.isSafeInteger(raw.feeReserveMinor)||raw.feeReserveMinor<0||typeof raw.approvalReference!=='string'||raw.approvalReference.length<8||raw.approvalReference.length>200)fail('POLICY_UNAPPROVED',503);
+ if(raw.ownerApproved!==true||!['manual','twice-monthly'].includes(raw.frequency)||raw.feeBearer!=='platform'||!Number.isSafeInteger(raw.holdDays)||raw.holdDays<0||raw.holdDays>3650||!Number.isSafeInteger(raw.minimumMinor)||raw.minimumMinor!==0||!Number.isSafeInteger(raw.feeReserveMinor)||raw.feeReserveMinor<0||typeof raw.approvalReference!=='string'||raw.approvalReference.length<8||raw.approvalReference.length>200)fail('POLICY_UNAPPROVED',503);
  if(raw.frequency==='twice-monthly'){
   if(raw.timezone!=='Africa/Lagos'||raw.refundReserveBps!==0||raw.postPayoutRefundLoss!=='platform'||raw.automaticInclusion!==true||raw.automaticDisbursement!==false)fail('POLICY_UNAPPROVED',503);
   require('./calendar').calendar(raw.calendar);

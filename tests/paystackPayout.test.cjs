@@ -14,7 +14,7 @@ test('adapter fails closed for malformed, oversized, unsafe and rejected funding
  for(const raw of ['{}','{"status":true,"status":false}', 'x'.repeat(262145),JSON.stringify({status:true,data:[{currency:'NGN',balance:-1}]}),JSON.stringify({status:true,data:[{currency:'EUR',balance:100}]})]){
   const p=P.createProvider({secret,merchant:'100043',environment:'live',fetchImpl:async()=>({ok:true,text:async()=>raw})});await a.rejects(p.balance());
  }
- let calls=0;const p=P.createProvider({secret,merchant:'100043',environment:'live',fetchImpl:async()=>{calls++;throw Error('Synthetic timeout');}});await a.rejects(p.submit({amount_minor:1}),{code:'NG_PAYOUT_PROVIDER_OUTCOME_UNCERTAIN'});a.equal(calls,1);
+ let calls=0;const p=P.createProvider({secret,merchant:'100043',environment:'live',fetchImpl:async()=>{calls++;throw Error('Synthetic timeout');}});await a.rejects(p.submit({amount_minor:5000}),{code:'NG_PAYOUT_PROVIDER_OUTCOME_UNCERTAIN'});a.equal(calls,1);
 });
 test('independent verification rejects wrong merchant, environment, recipient, currency and amount',()=>{
  const p={reference:'ucng_'+'b'.repeat(32),merchant:'100043',environment:'live',amount_minor:50000,recipient_code:'RCP_fixture'},r={reference:p.reference,integration:100043,domain:'live',amount:50000,currency:'NGN',source:'balance',recipient:{recipient_code:p.recipient_code,integration:100043,domain:'live',currency:'NGN',type:'nuban'},status:'success',transfer_code:'TRF_synthetic'};

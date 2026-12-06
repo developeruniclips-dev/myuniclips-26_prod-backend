@@ -67,12 +67,12 @@ test('unapproved or Finnish Scholars, revoked approval and adjusted purchases ca
 });
 const scheduledPolicy=()=>require('../src/services/nigeriaPayouts/security').policy({...require('../src/services/nigeriaPayouts/approvedPolicy').businessRules,feeReserveMinor:0,feesVerifiedThrough:'2027-12-31',calendar:{version:'synthetic-2026-2027',coverageFrom:'2026-01-01',coverageThrough:'2027-12-31',approvalReference:'SYNTHETIC-OFFICIAL-CALENDAR-ONLY',holidays:[]}});
 async function moreSale(){const s=await d.scope();await d.w.submit(s);await d.w.publish(s);await d.w.buy(s);return s;}
-test('approved scheduled policy carries below-minimum balances, automatically includes registered Scholars and never auto-disburses',async()=>{
+test('approved scheduled policy includes small balances without a platform minimum and never auto-disburses',async()=>{
  const api=d.make({policy:scheduledPolicy()});await moreSale();d.state.time=Date.UTC(2026,11,9,20);await api.prepareScheduled();a.equal((await api.summary(d.scholar)).availableMinor,0);
  d.state.time=Date.UTC(2026,11,10,8);await api.prepareScheduled();let s=await api.summary(d.scholar);a.equal(s.availableMinor,210000);a.equal(s.history.length,0);a.equal(s.reason,'NG_PAYOUT_BANK_DETAILS_REQUIRED');
- await d.setup();await api.prepareScheduled();s=await api.summary(d.scholar);a.equal(s.reason,'NG_PAYOUT_BELOW_MINIMUM');await moreSale();
- await Promise.all([api.prepareScheduled(),api.prepareScheduled()]);s=await api.summary(d.scholar);a.equal(s.availableMinor,315000);a.equal(s.history.length,1);a.equal(s.history[0].amountMinor,315000);a.equal(s.history[0].state,'proposed');a.equal(d.state.postCalls,0);
- await api.maintenance();a.equal(d.state.postCalls,0);const p=await d.authorize(s.history[0],api);a.equal((await api.summary(d.scholar)).reservedMinor,315000);d.state.status='success';await d.execute(p,api);a.equal((await api.summary(d.scholar)).paidMinor,315000);
+ await d.setup();await api.prepareScheduled();s=await api.summary(d.scholar);a.equal(s.history[0].amountMinor,210000);await moreSale();
+ await Promise.all([api.prepareScheduled(),api.prepareScheduled()]);s=await api.summary(d.scholar);a.equal(s.availableMinor,315000);a.equal(s.history.length,1);a.equal(s.history[0].amountMinor,210000);a.equal(s.history[0].state,'proposed');a.equal(d.state.postCalls,0);
+ await api.maintenance();a.equal(d.state.postCalls,0);const p=await d.authorize(s.history[0],api);a.equal((await api.summary(d.scholar)).reservedMinor,210000);d.state.status='success';await d.execute(p,api);a.equal((await api.summary(d.scholar)).paidMinor,210000);
 });
 async function refund(orderId){await d.pool.query("INSERT INTO paystack_ng_adjustments(merchant_account,environment,entity,order_id,event_key,kind,state,amount_minor,currency,created_at) VALUES('100043','live','UNICLIPS_NIGERIA_LIMITED',?,?,'refund','completed',150000,'NGN',UTC_TIMESTAMP())",[orderId,crypto.randomBytes(32).toString('hex')]);}
 test('refund identified before submission blocks the affected reserved earnings',async()=>{const p=await pay();await refund(d.allocation.order_id);await a.rejects(d.execute(p),{code:'NG_PAYOUT_FINANCIAL_REVIEW_REQUIRED'});a.equal(d.state.postCalls,0);a.equal((await balance()).paidMinor,0);});
@@ -97,7 +97,7 @@ test('several Scholars retain separate bank destinations, balances and owner-onl
  await a.rejects(d.service.summary(d.scholar,51),{code:'NG_PAYOUT_AUTHORITY_REQUIRED'});a.equal((await d.service.history(d.scholar)).history.length,0);await a.rejects(d.service.history(d.scholar,p.id),{code:'NG_PAYOUT_NOT_FOUND'});
 });
 test('a later approved policy does not alter an already authorized principal or destination snapshot',async()=>{
- const p=await pay();const S=require('../src/services/nigeriaPayouts/security'),newPolicy=S.policy({...d.policy,minimumMinor:300000,holdDays:10,approvalReference:'SYNTHETIC-LATER-APPROVED-POLICY'}),api=d.make({policy:newPolicy});d.state.status='success';await d.execute(p,api);const s=await balance();a.equal(s.paidMinor,50000);a.equal(s.history[0].accountLast4,p.accountLast4);a.equal(s.history[0].policyDigest,d.policy.digest);
+ const p=await pay();const S=require('../src/services/nigeriaPayouts/security'),newPolicy=S.policy({...d.policy,minimumMinor:0,holdDays:10,approvalReference:'SYNTHETIC-LATER-APPROVED-POLICY'}),api=d.make({policy:newPolicy});d.state.status='success';await d.execute(p,api);const s=await balance();a.equal(s.paidMinor,50000);a.equal(s.history[0].accountLast4,p.accountLast4);a.equal(s.history[0].policyDigest,d.policy.digest);
 });
 test('signed dormant payout composition validates real schema and stays disabled without Live acceptance',async()=>{
  const S=require('../src/services/nigeriaPayouts/security'),secret=['sk','live',crypto.randomBytes(24).toString('hex')].join('_'),metadata=await require('../src/services/paystackNigeria/liveReadiness').metadata(d.pool);

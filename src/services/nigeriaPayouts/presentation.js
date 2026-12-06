@@ -15,6 +15,6 @@ function presentation(rows,at=new Date()){
   if(!c.reconciliationRequired){c.scholarEarnings+=net/100;if(current)c.monthlyEarnings+=net/100;}courseRows.set(key,c);
  }
  if(![total,monthly,yearly,period,holding,pending].every(Number.isSafeInteger))throw Error('Earnings require reconciliation');
- return {ngLedger:unavailable?null:{currency:'NGN',year:today.slice(0,4),periodFrom:window.from,periodThrough:window.through,thisYearMinor:yearly,currentPeriodMinor:period,carriedForwardMinor:null,carryReason:'THRESHOLD_HISTORY_NOT_RECORDED',totalEarningsMinor:total,thisMonthMinor:monthly,holdingAmountMinor:holding,pendingBalanceMinor:pending,pendingIsAvailable:false},ngSalesByCourse:[...courseRows.values()]};
+ return {ngLedger:unavailable?null:{currency:'NGN',year:today.slice(0,4),periodFrom:window.from,periodThrough:window.through,thisYearMinor:yearly,currentPeriodMinor:period,unpaidEarningsMinor:holding+pending,unpaidIsAvailable:false,totalEarningsMinor:total,thisMonthMinor:monthly,holdingAmountMinor:holding,pendingBalanceMinor:pending,pendingIsAvailable:false},ngSalesByCourse:[...courseRows.values()]};
 }
 module.exports={presentation};

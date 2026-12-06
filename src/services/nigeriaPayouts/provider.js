@@ -19,7 +19,7 @@ function createProvider({secret,merchant,environment,fetchImpl=fetch}){
  return {
   async balance(){const {data}=await request('/balance');if(!Array.isArray(data))S.fail('FUNDING_UNVERIFIED');const ng=data.filter(d=>d.currency==='NGN');if(ng.length!==1)S.fail('FUNDING_UNVERIFIED');return S.minor(ng[0].balance,true);},
   async recipient(snapshot){return recipient((await request('/transferrecipient/'+encodeURIComponent(snapshot.recipient_code))).data,snapshot);},
-  async submit(p){return request('/transfer','POST',{source:'balance',amount:S.minor(p.amount_minor),currency:'NGN',recipient:p.recipient_code,reference:p.reference,reason:'UniClips Scholar payout '+p.id});},
+  async submit(p){require('./providerLimits').assertTransfer(Number(p.amount_minor));return request('/transfer','POST',{source:'balance',amount:S.minor(p.amount_minor),currency:'NGN',recipient:p.recipient_code,reference:p.reference,reason:'UniClips Scholar payout '+p.id});},
   async finalize(p,otp){if(!/^\d{6,10}$/.test(otp||''))S.fail('OTP_INVALID',400);return request('/transfer/finalize_transfer','POST',{transfer_code:p.transfer_code,otp});},
   async verify(reference){if(!/^ucng_[a-f0-9]{32}$/.test(reference))S.fail('REFERENCE_INVALID',400);return request('/transfer/verify/'+encodeURIComponent(reference));}
  };

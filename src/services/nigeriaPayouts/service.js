@@ -110,14 +110,15 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
    const a=await S.actor(db,claims,['Admin','SuperAdmin']);if(!policy)S.fail('POLICY_UNAPPROVED',503);await assertExecution(db);await recordPolicy(db);
    if(a.id===scholarId)S.fail('SELF_AUTHORIZATION',403);const ac=await account(db,scholarId);if(ac.security_hold)S.fail('SECURITY_HOLD');await S.scholar(db,scholarId);
    const prior=await one(db,'SELECT * FROM ng_payouts WHERE request_key=?',[id]);if(prior){if(prior.scholar_id!==scholarId||Number(prior.amount_minor)!==amount||prior.proposed_by!==a.id||!!(typeof prior.policy_snapshot==='string'?JSON.parse(prior.policy_snapshot):prior.policy_snapshot)?.finalSettlement!==(input.finalSettlement===true))S.fail('IDEMPOTENCY_CONFLICT');return publicPayout(prior);}
-   const d=await destination(db,scholarId),c=await safeCensus(db,scholarId);const finalSettlement=await require('../../legal/finalSettlement').proposal(db,{scholarId,amount,available:c.availableMinor,minimum:policy.minimumMinor,requested:input.finalSettlement});if((amount<policy.minimumMinor&&!finalSettlement)||amount>c.availableMinor)S.fail('INSUFFICIENT_AVAILABLE_EARNINGS');
+   const owner=await one(db,'SELECT * FROM users WHERE id=?',[scholarId]);if(owner?.closed_at&&input.finalSettlement!==true)S.fail('FINAL_SETTLEMENT_REVIEW_REQUIRED');
+   const d=await destination(db,scholarId),c=await safeCensus(db,scholarId);const finalSettlement=await require('../../legal/finalSettlement').proposal(db,{scholarId,amount,available:c.availableMinor,requested:input.finalSettlement});if(amount>c.availableMinor)S.fail('INSUFFICIENT_AVAILABLE_EARNINGS');
    const reference='ucng_'+crypto.randomBytes(16).toString('hex');
    await insertProposal(db,{id,reference,scholarId,d,amount,actor:a.id,finalSettlement});
    const p=await one(db,'SELECT * FROM ng_payouts WHERE id=?',[id]);await event(db,p,a.id,'payout_proposed',{amountMinor:amount,destinationId:d.id});return publicPayout(p);
   });
  }
  async function insertProposal(db,{id,reference,scholarId,d,amount,actor=null,batch=null,scheduled=null,finalSettlement=null}){
-  const feeBudget=require('./fees').budget(amount,policy,now());
+  require('./providerLimits').assertTransfer(amount);const feeBudget=require('./fees').budget(amount,policy,now());
   await db.query("INSERT INTO ng_payouts(id,request_key,reference,scholar_id,merchant,environment,entity,provider,currency,destination_id,destination_revision,recipient_code,destination_fingerprint,bank_name,account_last4,amount_minor,fee_budget_minor,policy_digest,release_digest,state,proposed_by,batch_id,scheduled_date,policy_snapshot,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'paystack','NGN',?,?,?,?,?,?,?,?,?,?,'proposed',?,?,?,?,?,?)",[id,id,reference,scholarId,context.merchant,context.environment,context.entity,d.id,d.revision,d.recipient_code,d.fingerprint,d.bank_name,d.account_last4,amount,feeBudget,policy.digest,config.releaseDigest,actor,batch,scheduled,JSON.stringify(finalSettlement?{...policy,finalSettlement}:policy),now(),now()]);
  }
  const publicPayout=p=>({id:p.id,reference:p.reference,scholarId:p.scholar_id,batchId:p.batch_id,scheduledDate:p.scheduled_date,policyDigest:p.policy_digest,finalSettlement:!!(typeof p.policy_snapshot==='string'?JSON.parse(p.policy_snapshot):p.policy_snapshot)?.finalSettlement,amountMinor:S.minor(p.amount_minor),currency:p.currency,state:p.state,version:Number(p.version),bankName:p.bank_name,accountLast4:p.account_last4,feeMinor:p.actual_fee_minor==null?null:S.minor(p.actual_fee_minor,true),bankReceiptState:p.bank_receipt_state,createdAt:p.created_at,updatedAt:p.updated_at});
@@ -159,6 +160,7 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
    const d=await destination(db,p.scholar_id);if(d.id!==p.destination_id||d.revision!==p.destination_revision)S.fail('DESTINATION_CHANGED');
    const ledger=await safeCensus(db,p.scholar_id),[items]=await db.query('SELECT order_id,amount_minor FROM ng_payout_items WHERE payout_id=?',[p.id]);
    if(!items.length||items.some(i=>!ledger.allocations.some(r=>r.orderId===i.order_id&&!r.financialHold))||items.reduce((n,i)=>n+S.minor(i.amount_minor),0)!==Number(p.amount_minor))S.fail('FINANCIAL_REVIEW_REQUIRED');
+   require('./providerLimits').assertTransfer(Number(p.amount_minor));
    if(funding<Number(p.amount_minor)+Number(p.fee_budget_minor))S.fail('INSUFFICIENT_PROVIDER_FUNDS');
    // Commit uncertain BEFORE the external POST. Restart may verify but can never resubmit.
    await db.query("UPDATE ng_payouts SET state='uncertain',attempted_at=COALESCE(attempted_at,?),version=version+1,updated_at=? WHERE id=?",[now(),now(),p.id]);
@@ -215,9 +217,9 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
   await S.scholar(db,id);const ac=await account(db,id),c=await census(db,id);
   const [rows]=await db.query('SELECT * FROM ng_payouts WHERE scholar_id=? ORDER BY created_at DESC,id DESC LIMIT 101',[id]);
   let bank=null,reason=null;try{bank=await destination(db,id);}catch(e){reason=e.code;}
-  let nextScheduledDate=null,calendarReason=null;if(policy?.frequency==='twice-monthly')try{nextScheduledDate=require('./calendar').cycleDate(now(),policy,{next:true});require('./fees').budget(Math.max(c.availableMinor,policy.minimumMinor),policy,now());}catch(e){calendarReason=e.code;}
+  let nextScheduledDate=null,calendarReason=null;if(policy?.frequency==='twice-monthly')try{nextScheduledDate=require('./calendar').cycleDate(now(),policy,{next:true});require('./fees').budget(Math.max(c.availableMinor,1),policy,now());}catch(e){calendarReason=e.code;}
   let disbursementEnabled=true;try{await assertExecution(db);}catch{disbursementEnabled=false;}
-  return {...c,forecast:require('./readOnlyForecast').forecast({census:c,policy,at:now(),securityHold:!!ac.security_hold,bankAvailable:!!bank,disbursementEnabled,schedulingReason:calendarReason}),allocations:a.roles.includes('SuperAdmin')?c.allocations:undefined,minimumPayoutMinor:policy?.minimumMinor??null,nextScheduledDate,calendarCoverageThrough:policy?.calendar?.coverageThrough??null,policyApproved:!!policy,disbursementEnabled,securityHold:!!ac.security_hold,payoutsAutomatic:false,automaticInclusion:policy?.automaticInclusion===true,eligible:!!policy&&disbursementEnabled&&!calendarReason&&!ac.security_hold&&!c.reviewRequired&&!!bank&&c.availableMinor>=policy.minimumMinor&&c.availableMinor>0,reason:!policy?'NG_PAYOUT_POLICY_UNAPPROVED':ac.security_hold?'NG_PAYOUT_SECURITY_HOLD':c.reviewRequired?'NG_PAYOUT_FINANCIAL_REVIEW_REQUIRED':calendarReason||reason||(c.availableMinor<policy.minimumMinor?'NG_PAYOUT_BELOW_MINIMUM':!disbursementEnabled?'NG_PAYOUT_DISABLED':null),
+  return {...c,forecast:require('./readOnlyForecast').forecast({census:c,policy,at:now(),securityHold:!!ac.security_hold,bankAvailable:!!bank,disbursementEnabled,schedulingReason:calendarReason}),allocations:a.roles.includes('SuperAdmin')?c.allocations:undefined,minimumPayoutMinor:policy?.minimumMinor??null,nextScheduledDate,calendarCoverageThrough:policy?.calendar?.coverageThrough??null,policyApproved:!!policy,disbursementEnabled,securityHold:!!ac.security_hold,payoutsAutomatic:false,automaticInclusion:policy?.automaticInclusion===true,eligible:!!policy&&disbursementEnabled&&!calendarReason&&!ac.security_hold&&!c.reviewRequired&&!!bank&&c.availableMinor>=require('./providerLimits').minimumMinor,reason:!policy?'NG_PAYOUT_POLICY_UNAPPROVED':ac.security_hold?'NG_PAYOUT_SECURITY_HOLD':c.reviewRequired?'NG_PAYOUT_FINANCIAL_REVIEW_REQUIRED':calendarReason||reason||(c.availableMinor>0&&c.availableMinor<require('./providerLimits').minimumMinor?'NG_PAYOUT_PROVIDER_MINIMUM':!disbursementEnabled?'NG_PAYOUT_DISABLED':null),
    destination:bank?{bankName:bank.bank_name,accountLast4:bank.account_last4,accountNameMasked:bank.account_name_masked}:null,history:rows.slice(0,100).map(publicPayout),historyHasMore:rows.length>100,historyBefore:rows.length>100?rows[99].id:null,bankReceiptNote:'Provider-confirmed success is distinct from independently confirmed bank receipt.'};
  });}
  async function list(claims){return tx(async db=>{await S.actor(db,claims,['Admin','SuperAdmin']);const [r]=await db.query('SELECT * FROM ng_payouts ORDER BY created_at DESC,id DESC LIMIT 100');return {payouts:r.map(publicPayout),policyApproved:!!policy,maintenanceState};});}
@@ -229,7 +231,7 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
  async function verify(claims,id){await tx(db=>S.actor(db,claims,['Admin','SuperAdmin']));return reconcile(id);}
  async function eligibility(id){return tx(async db=>{
   if(!policy)return {eligible:false,reason:'NG_PAYOUT_POLICY_UNAPPROVED'};await assertExecution(db);const ac=await account(db,id);if(ac.security_hold)return {eligible:false,reason:'NG_PAYOUT_SECURITY_HOLD'};
-  await S.scholar(db,id);const d=await destination(db,id),c=await safeCensus(db,id);return {eligible:c.availableMinor>=policy.minimumMinor&&c.availableMinor>0,reason:c.availableMinor<policy.minimumMinor?'NG_PAYOUT_BELOW_MINIMUM':null,destinationId:d.id,revision:d.revision};
+  await S.scholar(db,id);const d=await destination(db,id),c=await safeCensus(db,id);return {eligible:c.availableMinor>=require('./providerLimits').minimumMinor,reason:c.availableMinor>0&&c.availableMinor<require('./providerLimits').minimumMinor?'NG_PAYOUT_PROVIDER_MINIMUM':null,destinationId:d.id,revision:d.revision};
  });}
  const deterministicId=parts=>{const h=S.hash(parts);return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20,32);};
  async function prepareScheduled(){
@@ -237,7 +239,7 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
   const [scholars]=await pool.query('SELECT DISTINCT scholar_id FROM paystack_ng_allocations WHERE merchant_account=? AND environment=? ORDER BY scholar_id LIMIT 10001',[context.merchant,context.environment]);if(scholars.length>10000)S.fail('CENSUS_CAPACITY',503);
   let prepared=0;for(const sc of scholars){
    try{await tx(async db=>{
-    const ac=await account(db,sc.scholar_id);if(ac.security_hold)return;await S.scholar(db,sc.scholar_id);await recordPolicy(db);
+    const ac=await account(db,sc.scholar_id);if(ac.security_hold)return;const owner=await one(db,'SELECT * FROM users WHERE id=?',[sc.scholar_id]);if(owner?.closed_at)return;await S.scholar(db,sc.scholar_id);await recordPolicy(db);
     const c=await safeCensus(db,sc.scholar_id);for(const row of c.allocations){
      if(row.financialHold||row.releasedMinor===row.earnedMinor)continue;
      const due=C.scheduledDate(row.paidAt,policy);if(due.eligibleDate>today||due.eligibleDate>cycle)continue;
@@ -245,7 +247,7 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
      await db.query('INSERT INTO ng_payout_releases(id,order_id,scholar_id,amount_minor,policy_digest,actor_id,note,created_at) VALUES(?,?,?,?,?,NULL,?,?)',[releaseId,row.orderId,sc.scholar_id,row.earnedMinor-row.releasedMinor,policy.digest,'Automatic maturity under '+policy.approvalReference,now()]);
      await event(db,{scholar_id:sc.scholar_id},null,'scheduled_earnings_matured',{orderId:row.orderId,amountMinor:row.earnedMinor-row.releasedMinor,policyDigest:policy.digest,eligibleDate:due.eligibleDate});
     }
-    const current=await safeCensus(db,sc.scholar_id);if(current.availableMinor<policy.minimumMinor||current.availableMinor===0)return;
+    const current=await safeCensus(db,sc.scholar_id);if(current.availableMinor<require('./providerLimits').minimumMinor)return;
     const pending=await one(db,"SELECT id FROM ng_payouts WHERE scholar_id=? AND state IN ('proposed','reserved','uncertain','otp','pending','review') LIMIT 1",[sc.scholar_id]);if(pending)return;
     let d;try{d=await destination(db,sc.scholar_id);}catch{return;}
     await db.query('INSERT IGNORE INTO ng_payout_batches(id,cycle_date,policy_digest,calendar_digest,created_at) VALUES(?,?,?,?,?)',[batch,cycle,policy.digest,S.hash(policy.calendar),now()]);

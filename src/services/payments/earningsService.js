@@ -36,7 +36,7 @@ async function scholarEarnings(pool, scholarId) {
     }
     const scopeCurrencies=new Map();for(const s of sales){const id=Number(s.subject_id);if(!scopeCurrencies.has(id))scopeCurrencies.set(id,new Set());scopeCurrencies.get(id).add(String(s.currency||'UNKNOWN').toUpperCase());}
     const mixedSubjects=new Set([...scopeCurrencies].filter(([,currencies])=>currencies.size>1).map(([id])=>id));
-    const neutral=mixedSubjects.size||sales.some(s=>String(s.currency).toUpperCase()==='NGN')?await require('../coursePayments/reporting').purchaseEvidence(pool,sales):[];
+    const neutral=await require('../coursePayments/reporting').purchaseEvidence(pool,sales);
     const verifiedProofs=new Map(neutral.filter(s=>s.verificationState==='verified').map(s=>[Number(s.id),s]));
     for (const sale of sales) {
         sale.currency = String(sale.currency || 'UNKNOWN').toUpperCase();

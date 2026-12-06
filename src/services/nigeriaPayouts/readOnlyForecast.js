@@ -1,6 +1,6 @@
 'use strict';
 // Reporting only. Reuses approved calendar/holding rules; never releases, reserves,
-// proposes or submits a payout. Historical threshold-skip reasons are not stored.
+// proposes or submits a payout. UniClips imposes no minimum; provider limits remain.
 const C=require('./calendar'),F=require('../../legal/financialPolicy');
 function period(at){const today=C.lagosDate(at),[year,month,date]=today.split('-').map(Number),prefix=today.slice(0,8),last=new Date(Date.UTC(year,month,0)).getUTCDate();return {today,from:prefix+(date<=15?'01':'16'),through:prefix+String(date<=15?15:last)};}
 function forecast({census:c,policy,at,securityHold,bankAvailable,disbursementEnabled,schedulingReason}){
@@ -19,8 +19,9 @@ function forecast({census:c,policy,at,securityHold,bankAvailable,disbursementEna
    const n=row.earnedMinor-row.cancelledMinor-row.paidMinor-row.reservedMinor;
    if(!Number.isSafeInteger(n)||n<0)return unavailable('RECONCILIATION_REQUIRED');amount+=n;
   }
-  if(!Number.isSafeInteger(amount)||!Number.isSafeInteger(policy.minimumMinor))return unavailable('RECONCILIATION_REQUIRED');
-  return {amountMinor:amount>=policy.minimumMinor&&amount>0?amount:null,date,reason:amount<policy.minimumMinor||!amount?'BELOW_MINIMUM':null,eligibleBalanceMinor:amount};
+  if(!Number.isSafeInteger(amount)||policy.minimumMinor!==0)return unavailable('RECONCILIATION_REQUIRED');
+  const providerMinimum=require('./providerLimits').minimumMinor;
+  return {amountMinor:amount>=providerMinimum?amount:amount===0?0:null,date,reason:amount>0&&amount<providerMinimum?'PROVIDER_MINIMUM':amount===0?'NO_ELIGIBLE_EARNINGS':null,eligibleBalanceMinor:amount};
  }catch{return unavailable('CALENDAR_UNVERIFIED');}
 }
 module.exports={period,forecast};
