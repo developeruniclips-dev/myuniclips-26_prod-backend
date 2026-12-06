@@ -41,7 +41,7 @@ async function scholarEarnings(pool, scholarId) {
     for (const sale of sales) {
         sale.currency = String(sale.currency || 'UNKNOWN').toUpperCase();
         const record = sale.currency==='EUR' && sale.kind === 'bundle' && byPurchase.get(Number(sale.id));
-        if (record) { sale.scholar_minor = Number(record.scholar_minor); sale.accounting_source = 'authoritative'; }
+        if (record) { sale.scholar_minor = Number(record.scholar_minor); sale.accounting_source = 'authoritative'; sale.reportingUnavailable=record.refund_state!=='none' || record.dispute_state!=='none'; }
         else if (releaseByPurchase.has(Number(sale.id))) { sale.scholar_minor = releaseByPurchase.get(Number(sale.id)).amountMinor; sale.accounting_source = 'release_verified'; }
         else if(verifiedProofs.has(Number(sale.id))){sale.scholar_minor=verifiedProofs.get(Number(sale.id)).scholarMinor;sale.accounting_source=sale.currency==='NGN'?'ng_held':'audited_verified';}
         else if(sale.currency==='NGN'||sale.currency==='UNKNOWN'||mixedSubjects.has(Number(sale.subject_id))){sale.scholar_minor=0;sale.accounting_source='unreconciled';}
@@ -75,7 +75,7 @@ async function scholarEarnings(pool, scholarId) {
         for(const course of report.salesByCourse)if(matching.some(s=>Number(s.subject_id)===course.id&&s.accounting_source==='unreconciled'))Object.assign(course,{scholarEarnings:null,monthlyEarnings:null,reconciliationRequired:true});
         salesByCourse.push(...report.salesByCourse.map(row => ({ ...row, currency })));
     }
-    return { summary: summaries.EUR, summariesByCurrency: summaries, salesByCourse,
+    return { fiLedger:require('./finnishPresentation').presentation(sales), summary: summaries.EUR, summariesByCurrency: summaries, salesByCourse,
         accountingNote: 'Legacy earnings are calculated estimates; new earnings are immutable allocations. Transfers are not bank payouts. Pending excludes legacy and uncertain transfers.',
         payoutHistory: [...history.map(p => ({ id: p.id, amount: Number(p.amount).toFixed(2), currency: p.currency,
             status: p.status, stripeTransferId: p.stripe_transfer_id, date: p.created_at, source: 'legacy_recorded_transfer' })),
