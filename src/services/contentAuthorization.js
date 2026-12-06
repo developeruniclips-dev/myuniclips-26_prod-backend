@@ -33,7 +33,7 @@ function createContentAuthorization(pool){
   // and every lesson together. No positive authorization cache or stale snapshot.
   const target=videoId===undefined?'SELECT ? AS subject_id,? AS scholar_user_id':'SELECT subject_id,scholar_user_id FROM videos WHERE id=?';
   const args=videoId===undefined?[subjectId,scholarId]:[videoId];
-  const [rows]=await pool.query(`SELECT v.*,s.name AS _subject_name,s.bundle_price AS _bundle_price,
+  const [rows]=await pool.query(`SELECT v.*,scholar.fname AS scholar_fname,scholar.lname AS scholar_lname,sp.university AS scholar_university,sp.degree AS scholar_degree,s.degree_programmes AS degree_programme,s.name AS _subject_name,s.bundle_price AS _bundle_price,
     ss.id AS _offering_id,ss.approved AS _application_approved,sp.approved AS _profile_approved,
     cw.state AS _workflow_state,cw.legacy_published AS _legacy_published,
     NOT (${require('./courseVisibility').publicVisibilitySql('ss')}) AS _public_hidden,
@@ -42,6 +42,7 @@ function createContentAuthorization(pool){
       AND owned_access.subject_id=target.subject_id AND owned_access.scholar_id=target.scholar_user_id
       AND ${activeEntitlementSql('owned_access')}) AS _active
     FROM (${target}) target JOIN subjects s ON s.id=target.subject_id
+    LEFT JOIN users scholar ON scholar.id=target.scholar_user_id
     JOIN videos v ON v.subject_id=target.subject_id AND v.scholar_user_id=target.scholar_user_id
     LEFT JOIN scholar_subjects ss ON ss.subject_id=target.subject_id AND ss.scholar_user_id=target.scholar_user_id
     LEFT JOIN scholar_profile sp ON sp.user_id=ss.scholar_user_id
@@ -74,7 +75,7 @@ function createContentAuthorization(pool){
     if(!video||!meta)fail(404,'Content unavailable');if(!meta.can_access)fail(403,'An active course purchase is required');
     playback={...meta,...playerMetadata(video.video_url),subject_name:offering.name,bundle_price:offering.bundle_price};
    }
-   return {subject_id:subjectId,scholar_id:scholarId,hasPurchased:active,operationalAccess:staff,ownerAccess:own,videos:visible,...(playback?{video:playback}:{})};
+   return {subject_id:subjectId,scholar_id:scholarId,hasPurchased:active,operationalAccess:staff,ownerAccess:own,videos:visible.map(v=>({...v,subject_name:offering.name,bundle_price:offering.bundle_price})),...(playback?{video:playback}:{})};
  }
  async function requireScholar(actor){if(!actor?.id)fail(401,'Authentication required');const roles=await currentRoles(pool,positiveId(actor.id));if(!roles.includes('Scholar'))fail(403,'Content access denied');}
  return {course:(actor,subject,scholar)=>readCourse(actor,subject,scholar),playback:(actor,video,subject,scholar)=>readCourse(actor,subject,scholar,video),requireScholar};

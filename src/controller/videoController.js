@@ -25,7 +25,7 @@ const contentError=(res,error)=>{
   return res.status(error.status||503).json({message:error.status?error.message:'Content is temporarily unavailable',...(/^LESSON_(?:PROCESSING|PROCESSING_FAILED|SECURITY_CHECK_FAILED|SECURITY_VERIFICATION_UNAVAILABLE|READINESS_UNAVAILABLE)$/.test(error.code||'')&&Number.isSafeInteger(error.lessonId)?{code:error.code,lessonId:error.lessonId,readinessState:error.readinessState}:{})});
 };
 const getLearnerCourse=async(req,res)=>{
-  try{res.json(await contentAccess.course(req.user,req.params.subjectId,req.params.scholarId));}
+  try{const data=await contentAccess.course(req.user,req.params.subjectId,req.params.scholarId);data.videos=await require('../utils/publicAvatars').publicAvatars(pool,data.videos);res.json(data);}
   catch(error){contentError(res,error);}
 };
 const requireCurrentScholar=async(req,res,next)=>{try{await contentAccess.requireScholar(req.user);next();}catch(error){contentError(res,error);}};
@@ -127,7 +127,8 @@ const readCatalogue = async (req, res, learning=false) => {
     const [rows]=await VideoModel.getAllVideos(page,learning?req.user.id:undefined);
     const {items,pagination}=pageRows(rows,page);requireExplicitPage(req.query,pagination);
     const annotated=await annotateCourses(pool,items.map(v=>({...publicLesson(v),...(learning?{public_hidden:Number(v.public_hidden)===1}:{})})));
-    return {videos:req.query?.category==='general'?annotated.filter(v=>v.is_general_university_course):annotated,pagination};
+    const publicRows=await require('../utils/publicAvatars').publicAvatars(pool,annotated);
+    return {videos:req.query?.category==='general'?publicRows.filter(v=>v.is_general_university_course):publicRows,pagination};
     });
     // Authenticated hidden/library projections are never shared across users.
     // Canonical key preserves explicit-pagination and category semantics.

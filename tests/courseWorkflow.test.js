@@ -38,9 +38,10 @@ test.before(async()=>{
  await actual.query('ALTER TABLE scholar_profile ADD university VARCHAR(100) NULL,ADD degree VARCHAR(100) NULL');
  await actual.query('ALTER TABLE scholar_subjects ADD expertise TEXT NULL');
  for(const sql of require('./fixtures/courseWorkflowSchema.cjs').split(';').map(x=>x.replace(/--[^\n]*/g,'').trim()).filter(Boolean))await actual.query(sql);
+ await actual.query('CREATE TABLE user_library(id INT AUTO_INCREMENT PRIMARY KEY,user_id INT,subject_id INT,scholar_id INT,added_at DATETIME DEFAULT CURRENT_TIMESTAMP,UNIQUE KEY own_course(user_id,subject_id,scholar_id))');
  pool=instrument(actual);inject('../src/config/db',{pool});providerAdapter=require('./fixtures/vimeoPolicy').syntheticVimeo({beforeRequest(){assert.equal(connections,0);},state:()=>providerMode});inject('../src/config/vimeo',{...providerAdapter,upload(file,opts,done){assert.equal(connections,0);assert.deepEqual(opts.privacy,{view:'nobody',embed:'private',download:false});providerAdapter.uploaded('/videos/900999',opts);done('/videos/900999');}});
  service=require('../src/services/courseWorkflow').createCourseWorkflow(pool,readiness);
- const app=express();app.use(express.json());app.use('/videos',require('../src/routes/videoRoutes'));app.use('/operations',require('../src/routes/operationsRoutes'));server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));base='http://127.0.0.1:'+server.address().port;
+ const app=express();app.use(express.json());app.use('/videos',require('../src/routes/videoRoutes'));app.use('/library',require('../src/routes/libraryRoutes'));app.use('/operations',require('../src/routes/operationsRoutes'));server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));base='http://127.0.0.1:'+server.address().port;
 });
 test.after(async()=>{if(server)await new Promise(r=>server.close(r));if(actual)await actual.end();});
 test('500 public catalogue openings coalesce, while later hiding and private entitlements stay fresh',async()=>{
@@ -211,4 +212,17 @@ test('public covers require actual published approvals, use the canonical first 
  await actual.query('UPDATE videos SET approved=1');await actual.query('UPDATE videos SET sequence_index=CASE WHEN id=102 THEN 1 ELSE 2 END');assert.equal((await read()).statusCode,200);assert.deepEqual(seen,['https://vimeo.com/900101','https://vimeo.com/900102']);
  await actual.query('UPDATE videos SET sequence_index=NULL WHERE id=101');assert.equal((await read()).statusCode,404);await actual.query('UPDATE videos SET sequence_index=1');assert.equal((await read()).statusCode,404);
  assert.equal((await actual.query('SELECT COUNT(*) AS n FROM subject_purchases'))[0][0].n,0);
+});
+
+test('Task 7 hidden purchased library resolves through real selected-course loader and authorized playback with NG execution disabled',async()=>{
+ await submit();await publish();await actual.query("UPDATE countries SET code='NG' WHERE id=1");
+ for(const key of ['TEST_CHECKOUT','LIVE_CHECKOUT','VERIFICATION','WEBHOOKS','COMMERCIAL_ENABLED','BANK_DETAILS','PAYOUTS','FINANCIAL_OPERATIONS'])process.env['PAYSTACK_NG_'+key]='disabled';
+ await actual.query('INSERT INTO subject_purchases(id,buyer_user_id,subject_id,scholar_id,created_at,access_expires_at,is_access_active) VALUES(1,1,10,7,NOW(),DATE_ADD(NOW(),INTERVAL 5 MONTH),1)');await actual.query('INSERT INTO user_library(user_id,subject_id,scholar_id) VALUES(1,10,7)');await visibility(4,true);
+ const before=(await actual.query('SELECT * FROM subject_purchases'))[0];assert.equal((await http('/videos/all-videos?limit=100',0)).body.videos.length,0);
+ const library=await http('/library/my-library',1);assert.equal(library.status,200);assert.equal(library.body.library[0].subject_id,10);
+ const [owned]=await require('../src/models/purchases').PurchaseModel.getUserSubjectPurchases(1);const {buildPurchased,learningHref}=await import('../../frontend/src/pages/dashboard/learnerData.mjs');const purchased=buildPurchased([],owned,[],[],Date.now());assert.equal(learningHref(purchased[0]),'/course/10/7');
+ const {selectedCourse}=await import('../../frontend/src/utils/selectedCourse.mjs');let requests=0;const client={get:async(url,options)=>{requests++;const r=await fetch(url,{headers:options.headers});if(!r.ok)throw Object.assign(Error('Denied'),{status:r.status});return{data:await r.json()};}};
+ const data=await selectedCourse(client,base,{subjectId:10,scholarId:7,token:await token(1)});assert.equal(requests,1);assert.equal(data.hasPurchased,true);assert.equal(data.videos.length,2);assert.equal(data.videos[0].subject_name,'Synthetic course');assert(data.videos.every(v=>v.can_access));assert(data.videos.every(v=>!v.video_url&&!v.player_url));assert.equal((await http('/videos/102',1)).status,200);
+ assert.equal((await http('/videos/courses/10/7',8)).status,404);assert.equal((await http('/videos/102',8)).status,404);assert.deepEqual((await actual.query('SELECT * FROM subject_purchases'))[0],before);assert.equal((await actual.query('SELECT hidden FROM course_visibility WHERE offering_id=1'))[0][0].hidden,1);
+ await actual.query('UPDATE subject_purchases SET access_expires_at=DATE_SUB(NOW(),INTERVAL 1 DAY) WHERE id=1');assert.equal((await http('/videos/courses/10/7',1)).status,404);assert.equal((await http('/videos/101',1)).status,404);
 });

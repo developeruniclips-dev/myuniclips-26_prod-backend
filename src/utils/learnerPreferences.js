@@ -4,7 +4,7 @@ async function learnerPreferences(body, pool) {
   const invalid = (message) => { const error = new Error(message); error.statusCode = 400; throw error; };
   if (body.avatarId !== undefined) {
     if (!/^avatar_(0[1-9]|10)$/.test(body.avatarId)) invalid('Choose a valid avatar.');
-    fields.avatar_id = body.avatarId;
+    fields.avatar_id = body.avatarId;fields.avatar_selected_at=new Date();
   }
   if (body.universityId !== undefined || body.degreeProgramme !== undefined) {
     const universityId = body.universityId === '' || body.universityId === null ? null : Number(body.universityId);

@@ -11,7 +11,7 @@ async function minimize(db,{actorId,targetId,caseId,decisionReference,confirmati
  // Scholar academic linkage is required by existing learners' content authorization.
  await db.query("UPDATE users SET fname='Closed',lname='account',email=?,password=?,profile_image_url=NULL,two_factor_secret=NULL,two_factor_enabled=0,two_factor_backup_codes=NULL,refresh_token=NULL,refresh_token_expires=NULL,password_reset_token=NULL,password_reset_expires=NULL WHERE id=?",[`closed-${targetId}@invalid.example`,require('node:crypto').randomBytes(48).toString('hex'),targetId]);
  const [columns]=await db.query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users'");
- const allowed=['bio','favorite_subject','favorite_food','hobbies','avatar_id'],clear=allowed.filter(n=>columns.some(c=>c.COLUMN_NAME===n));
+ const allowed=['bio','favorite_subject','favorite_food','hobbies','avatar_id','avatar_selected_at'],clear=allowed.filter(n=>columns.some(c=>c.COLUMN_NAME===n));
  if(clear.length)await db.query('UPDATE users SET '+clear.map(n=>'`'+n+'`=NULL').join(',')+' WHERE id=?',[targetId]);
  await db.query('INSERT INTO privacy_dispositions(user_id,actor_id,support_case_id,action,decision_reference,details,recorded_at) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP(3))',[targetId,actorId,caseId,'account-pii-minimized',decisionReference,JSON.stringify({retained:['financial','support-under-review','scholar-content-obligations','legal-acceptance'],profileFileForRestrictedCleanup:user.profile_image_url||null,processorAndMediaReviewRequired:true,restoreRestrictionRequired:true})]);
  await db.query("UPDATE privacy_closures SET review_state='minimized-external-review',retention_decision=? WHERE user_id=?",[decisionReference,targetId]);

@@ -5,7 +5,7 @@ const statements=[
  id CHAR(36) PRIMARY KEY, scholar_id INT NOT NULL, merchant VARCHAR(32) NOT NULL,
  environment ENUM('test','live') NOT NULL, recipient_code VARCHAR(100) NOT NULL,
  bank_code VARCHAR(16) NOT NULL, bank_name VARCHAR(120) NOT NULL,
- account_last4 CHAR(4) NOT NULL, account_name_masked VARCHAR(120) NOT NULL,
+ account_number_masked CHAR(10) NULL, account_last4 CHAR(4) NOT NULL, account_name_masked VARCHAR(120) NOT NULL,
  fingerprint CHAR(64) NOT NULL, operation_id CHAR(36) NOT NULL, created_at DATETIME(3) NOT NULL,
  UNIQUE KEY uq_ng_bank_recipient(merchant,environment,recipient_code),
  UNIQUE KEY uq_ng_bank_operation(operation_id), UNIQUE KEY uq_ng_bank_owner(scholar_id,id),

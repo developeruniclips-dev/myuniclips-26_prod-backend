@@ -21,7 +21,7 @@ exports.status=run(async req=>{
  const [rows]=await require('../utils/readCapacity').readQuery(pool,'SELECT id,state,currency,total_minor AS amountMinor,subject_id AS subjectId,scholar_id AS scholarId,purchase_id FROM paystack_ng_orders WHERE id=? AND buyer_id=? LIMIT 1',[match[2],req.user.id]);
  if(!rows.length)throw routing.error('ORDER_NOT_FOUND',404);return {...rows[0],provider:'paystack',checkoutEnabled:false,payoutState:'held'};
 });
-exports.earnings=run(async req=>({...await require('../services/payments/earningsService').scholarEarnings(pool,req.user.id),...await reporting.earnings(pool,req.user.id)}));
+exports.earnings=run(async req=>{const {transfers,...summary}=await require('../services/payments/earningsService').scholarEarnings(pool,req.user.id);return {...summary,...await reporting.scholarEarnings(pool,req.user.id)};});
 exports.checkout=async(req,res)=>{try{
  const ids=routing.checkoutInput(req.body),o=await catalogueReads.run(String(req.user.id),()=>routing.offering(pool,ids.subjectId,ids.scholarId));
  if(req.body.contextVersion&&req.body.contextVersion!==o.payment.contextVersion)throw routing.error('PAYMENT_CONTEXT_CHANGED');

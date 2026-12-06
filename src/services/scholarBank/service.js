@@ -94,7 +94,7 @@ function createService({pool,provider,protection,sendMail,merchant,environment,c
    const p=await profile(db,a.id),d=p.destination_id?await one(db,'SELECT * FROM ng_bank_destinations WHERE id=?',[p.destination_id]):null;
    const operation=await one(db,"SELECT id FROM ng_bank_challenges WHERE scholar_id=? AND state IN ('creating','uncertain') LIMIT 1",[a.id]);
    const mail=await one(db,"SELECT id FROM ng_bank_mail WHERE scholar_id=? AND state<>'sent' LIMIT 1",[a.id]);
-   return {enabled:true,destination:d?{bankName:d.bank_name,accountLast4:d.account_last4,accountNameMasked:d.account_name_masked,createdAt:d.created_at}:null,
+   return {enabled:true,destination:d?{bankName:d.bank_name,accountNumberMasked:/^\d{2}\*{6}\d{2}$/.test(d.account_number_masked||'')?d.account_number_masked:null,accountLast4:d.account_last4,accountNameMasked:d.account_name_masked,createdAt:d.created_at}:null,
     recipientReview:!!operation,notificationPending:!!mail,payoutsHeld:true,bankRequiredOnlyBeforePayout:true};
   });
  }
@@ -154,8 +154,8 @@ function createService({pool,provider,protection,sendMail,merchant,environment,c
     if((p.destination_id&&!input.replacementCaseId)||p.revision!==c.profile_revision||current.state!=='creating'||current.email_hash!==a.emailHash||current.session_hash!==a.sessionHash||new Date(c.expires_at)<=now())
      S.fail(409,'BANK_STATE_CHANGED','Payout security state changed during registration');
     const id=S.uuid();
-    await db.query('INSERT INTO ng_bank_destinations(id,scholar_id,merchant,environment,recipient_code,bank_code,bank_name,account_last4,account_name_masked,fingerprint,operation_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-     [id,a.id,merchant,environment,code,c.bank_code,c.bank_name,c.account_last4,c.account_name_masked,c.fingerprint,c.id,now()]);
+    await db.query('INSERT INTO ng_bank_destinations(id,scholar_id,merchant,environment,recipient_code,bank_code,bank_name,account_number_masked,account_last4,account_name_masked,fingerprint,operation_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+     [id,a.id,merchant,environment,code,c.bank_code,c.bank_name,details.accountNumber.slice(0,2)+'******'+details.accountNumber.slice(-2),c.account_last4,c.account_name_masked,c.fingerprint,c.id,now()]);
     if(input.replacementCaseId)await replacementAccess(db,a,p,'commit',input);
     const [changed]=await db.query('UPDATE ng_bank_profiles SET destination_id=?,revision=revision+1,updated_at=? WHERE scholar_id=? AND revision=? AND destination_id <=> ?',[id,now(),a.id,p.revision,p.destination_id]);if(changed.affectedRows!==1)S.fail(409,'BANK_STATE_CHANGED','Payout security state changed');
     await db.query("UPDATE ng_bank_challenges SET state='confirmed',cipher=NULL,recipient_code=? WHERE id=?",[code,c.id]);
