@@ -6,7 +6,7 @@ const {pool}=require('../config/db');
 const {paginate}=require('../services/operations/data');
 const router=Router();
 router.use(authMiddleware,c.actor);
-router.get('/case-options',(req,res)=>res.json({categories:c.categories,escalationCategories:c.escalationCategories}));
+router.get('/case-options',(req,res)=>res.json({categories:c.categoriesFor(req.actor),escalationCategories:c.escalationCategories}));
 for(const kind of ['support','escalations']){
     const guards=kind==='escalations'?[adminIPWhitelist,c.requireStaff]:[(req,res,next)=>req.actor.roles.some(r=>['Admin','SuperAdmin'].includes(r))?adminIPWhitelist(req,res,next):next()];
     router.get(`/${kind}`,...guards,c.handler(req=>c.cases.list(req.actor,kind,req.query)));

@@ -1,6 +1,8 @@
 const {admittedRead}=require('../../utils/readCapacity');
 const {fail,staff,owner,text,id,page,tx,audit,optional}=require('./common');
 const categories=['Payment','Course Access','Account','Scholar','Course/Content','Technical','Other'];
+const categoriesFor=actor=>actor?.roles?.some(role=>['Scholar','Admin','SuperAdmin'].includes(role))
+    ? [...categories.slice(0,-1),'Tax enquiries','Other'] : [...categories];
 const escalationCategories=['Payment/Refund','Suspicious Activity','User Deletion','Permissions','Scholar','Technical','Financial Discrepancy','Content/Legal','Other'];
 function createCases(pool) {
     async function accessible(db,actor,kind,caseId,lock=false) {
@@ -38,7 +40,7 @@ function createCases(pool) {
     }
     async function create(actor,kind,body) {
         const escalation=kind==='escalations';if(escalation&&!staff(actor))fail(403,'Administrative access required');
-        const allowed=escalation?escalationCategories:categories;if(!allowed.includes(body.category))fail(400,'Choose a valid category');
+        const allowed=escalation?escalationCategories:categoriesFor(actor);if(!allowed.includes(body.category))fail(400,'Choose a valid category');
         const title=text(body[escalation?'title':'subject'],'Subject',180),description=text(body.description,'Description');
         return tx(pool,async db=>{
             let result;
@@ -80,4 +82,4 @@ function createCases(pool) {
     }
     return{list,detail,create,update,message};
 }
-module.exports={createCases,categories,escalationCategories};
+module.exports={createCases,categories,categoriesFor,escalationCategories};

@@ -1,6 +1,6 @@
 const {pool}=require('../config/db');
 const {createData}=require('../services/operations/data');
-const {createCases,categories,escalationCategories}=require('../services/operations/cases');
+const {createCases,categories,categoriesFor,escalationCategories}=require('../services/operations/cases');
 const {createActions}=require('../services/operations/actions');
 const {actorFromDb,staff,owner,fail,audit,tx,text,id,schemaUnavailable}=require('../services/operations/common');
 const data=createData(pool),cases=createCases(pool),actions=createActions(pool);
@@ -30,7 +30,7 @@ const auditFinancial=async(req,res,next)=>{
         next();
     }catch{res.status(503).json({message:'Financial action blocked: audit storage is unavailable'});}
 };
-module.exports={data,cases,actions,handler,actor,requireStaff,requireOwner,legacyReview,auditFinancial,categories,escalationCategories,
+module.exports={data,cases,actions,handler,actor,requireStaff,requireOwner,legacyReview,auditFinancial,categories,categoriesFor,escalationCategories,
     updatePerson:handler(req=>tx(pool,async db=>{
         const current=req.actor||req.user;if(!owner(current))fail(403,'SuperAdmin required');
         const target=id(req.params.id),first=text(req.body.fname,'First name',100),last=text(req.body.lname,'Last name',100),email=text(req.body.email,'Email',254).toLowerCase();
