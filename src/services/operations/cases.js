@@ -26,17 +26,35 @@ function createCases(pool) {
         const from=`FROM ${table} c LEFT JOIN users u ON u.id=c.${creator} WHERE ${where.join(' AND ')}`;
         const [[count]]=await admittedRead(pool,`SELECT COUNT(*) AS total ${from}`,args);
         const [rows]=await admittedRead(pool,`SELECT c.*,CONCAT(u.fname,' ',u.lname) AS person_name,CONCAT('${escalation?'UE':'UC'}-',c.id+1000) AS reference ${from} ORDER BY c.id DESC LIMIT ? OFFSET ?`,[...args,paging.limit,paging.offset]);
-        return {rows,total:Number(count.total),...paging};
+        return {rows:!escalation&&!staff(actor)?rows.map(({id,category,subject,status,created_at,updated_at,reference})=>({id,category,subject,status,created_at,updated_at,reference})):rows,total:Number(count.total),...paging};
     }
     async function detail(actor,kind,caseId,query={}) {
         const row=await accessible({query:(sql,args)=>admittedRead(pool,sql,args)},actor,kind,caseId);const escalation=kind==='escalations';const pagingLimit=50;
-        const [messages]=await admittedRead(pool,`SELECT m.id,m.actor_id,m.body,m.created_at${escalation?'':',m.internal'},CONCAT(u.fname,' ',u.lname) AS author
+        const [messages]=await admittedRead(pool,`SELECT m.id,m.actor_id,m.body,m.created_at${escalation?'':',m.internal'},CONCAT(u.fname,' ',u.lname) AS author, EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=m.actor_id AND r.name='SuperAdmin') AS is_owner
             FROM ${escalation?'escalation_messages':'support_messages'} m LEFT JOIN users u ON u.id=m.actor_id
             WHERE m.${escalation?'escalation_id':'case_id'}=? ${!escalation&&!staff(actor)?'AND m.internal=0':''} ${query.before?'AND m.id<?':''} ORDER BY m.id DESC LIMIT ?`,[row.id,...(query.before?[id(query.before)]:[]),pagingLimit+1]);
         const hasMore=messages.length>pagingLimit;if(hasMore)messages.pop();
         const assignee=escalation?row.handled_by:row.assigned_to;
         const [[assigned]]=await admittedRead(pool,"SELECT CONCAT(fname,' ',lname) AS name FROM users WHERE id=?",[assignee||0]);
+        if(!escalation&&!staff(actor))return customerDetail(row,messages,hasMore);
         return {...row,reference:`${escalation?'UE':'UC'}-${row.id+1000}`,assigned_name:assigned?.name||null,messages:messages.reverse(),hasMore};
+    }
+    async function customerDetail(row,messages,hasMore){
+        const labels=new Map();
+        const label=async userId=>{if(labels.has(userId))return labels.get(userId);const [[u]]=await admittedRead(pool,`SELECT COALESCE(NULLIF(p.display_name,''),CONCAT(u.fname,' ',u.lname)) AS name,
+          EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id AND r.name='SuperAdmin') AS is_owner
+          FROM users u LEFT JOIN admin_profiles p ON p.user_id=u.id WHERE u.id=?`,[userId||0]);const name=u?.is_owner?'UniClips':u?.name||'UniClips Support';labels.set(userId,name);return name;};
+        const projected=[];
+        for(const m of messages){let body=m.body;
+          const event=/^Status: (OPEN|IN_PROGRESS|RESOLVED)\. Assignment: (?:user #(\d+)|(unassigned))\.$/.exec(body);
+          if(event){const [[auditEvent]]=await admittedRead(pool,`SELECT id FROM admin_activity_log WHERE user_id=? AND action='SUPPORT_UPDATED' AND target_type='support_case' AND target_id=?
+            AND JSON_VALID(details) AND JSON_UNQUOTE(JSON_EXTRACT(details,'$.status'))=? AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(details,'$.assignedTo')),'null')=?
+            AND ABS(TIMESTAMPDIFF(SECOND,created_at,?))<=1 LIMIT 1`,[m.actor_id,row.id,event[1],event[2]||'null',m.created_at]);
+            if(auditEvent)body=(event[2]?`Your support case has been assigned to ${await label(Number(event[2]))}. `:'Your support case is awaiting assignment. ')+(event[1]==='RESOLVED'?'Your support case has been closed.':event[1]==='IN_PROGRESS'?'Your support case is in progress.':'Your support case is open.');
+          }
+          projected.push({id:m.id,body,created_at:m.created_at,author:m.is_owner?'UniClips':await label(m.actor_id)});
+        }
+        return {id:row.id,reference:`UC-${row.id+1000}`,subject:row.subject,description:row.description,category:row.category,status:row.status,created_at:row.created_at,updated_at:row.updated_at,assigned_name:row.assigned_to?await label(row.assigned_to):null,messages:projected.reverse(),hasMore};
     }
     async function create(actor,kind,body) {
         const escalation=kind==='escalations';if(escalation&&!staff(actor))fail(403,'Administrative access required');
@@ -60,8 +78,8 @@ function createCases(pool) {
         return tx(pool,async db=>{
             const row=await accessible(db,actor,kind,caseId,true);const table=escalation?'admin_escalations':'support_cases';
             const statuses=escalation?['OPEN','IN_REVIEW','RESOLVED']:['OPEN','IN_PROGRESS','RESOLVED'];
-            const status=body.status||row.status;
-            if(!statuses.includes(status)||statuses.indexOf(status)<statuses.indexOf(row.status)||statuses.indexOf(status)>statuses.indexOf(row.status)+1)fail(409,'Use the next case status; resolved history cannot be reset');
+            const status=!escalation&&body.close===true?'RESOLVED':body.status||row.status;
+            if(!statuses.includes(status)||statuses.indexOf(status)<statuses.indexOf(row.status)||(statuses.indexOf(status)>statuses.indexOf(row.status)+1&&!(body.close===true&&!escalation)))fail(409,'Use the next case status; resolved history cannot be reset');
             const assigned=body.assignedTo==null||body.assignedTo===''?(escalation?row.handled_by:row.assigned_to):id(body.assignedTo);
             if(assigned){const [roles]=await db.query('SELECT r.name FROM roles r JOIN user_roles ur ON ur.role_id=r.id WHERE ur.user_id=?',[assigned]);if(!roles.some(r=>(escalation?['SuperAdmin']:['Admin','SuperAdmin']).includes(r.name)))fail(400,'Choose an authorized assignee');}
             let resolution=null;if(escalation&&status==='RESOLVED')resolution=text(body.resolution||row.resolution,'Resolution');

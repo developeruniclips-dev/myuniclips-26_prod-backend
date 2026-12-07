@@ -8,7 +8,7 @@ const {roots,sealUpload}=require('../config/uploadStorage');
 const policies = Object.freeze({
  image: { field:'profileImage', fields:['fname','lname','email','bio','favoriteSubject','favoriteFood','hobbies','avatarId','universityId','degreeProgramme'], fileSize:5*1024*1024, fieldSize:16*1024, concurrent:8, duration:120000 },
  taskCard: { field:'taskCard', fields:['countryId','universityId','university','degree','year'], fileSize:5*1024*1024, fieldSize:2048, concurrent:4, duration:120000 },
- video: { field:'video', fields:['subjectId','title','description','sequenceIndex'], fileSize:require('../config/courseLimits').maxVideoBytes, fieldSize:48*1024, concurrent:2, duration:4*60*60*1000 }
+ video: { field:'video', fields:['subjectId','title','description','sequenceIndex','operationId','legalAcceptance'], fileSize:require('../config/courseLimits').maxVideoBytes, fieldSize:48*1024, concurrent:2, duration:4*60*60*1000 }
 });
 function createAdmission(max) {
  const active = new Set();

@@ -31,6 +31,11 @@ router.post('/approvals/:kind/:id',c.handler(req=>c.actions.review(req.actor,req
 router.get('/transactions',c.handler(req=>c.data.transactions(req.query)));
 router.get('/activity',c.handler(req=>c.data.auditLog(req.actor,req.query)));
 router.use(c.requireOwner);
+const emailChange=require('../services/operations/emailChange').createEmailChange(pool);
+const emailChangeLimit=require('../middleware/authRateLimits').createAuthRateLimits().protectedFactorAccount;
+const emailChangeAdmission=require('../middleware/authAdmission').sharedRecoveryAdmission;
+router.post('/people/:id/email-verification',strictIPWhitelist,emailChangeLimit,emailChangeAdmission.wrap(c.handler(req=>emailChange.request(req.actor,req.params.id,req.body))));
+router.post('/people/:id/email-change',strictIPWhitelist,emailChangeLimit,emailChangeAdmission.wrap(c.handler(req=>emailChange.complete(req.actor,req.params.id,req.body))));
 router.get('/catalogue',c.handler(req=>c.data.catalogue(req.query)));
 router.get('/finance',c.handler(req=>c.data.finance(req.query)));
 router.get('/security',c.handler(req=>paginate(pool,'s.id,s.title,s.description,s.severity,s.status,s.created_at','FROM security_updates s',[],req.query,'s.id DESC')));
