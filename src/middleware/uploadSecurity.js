@@ -21,7 +21,7 @@ function uploadError(res,error) {
 }
 async function removeStored(file,root) {
  if(!file || path.dirname(path.resolve(file))!==path.resolve(root)) return false;
- try { await fs.promises.unlink(file); return true; } catch(error) { if(error.code!=='ENOENT')logError('Upload cleanup failed',error); return false; }
+ try { await fs.promises.unlink(file); return true; } catch(error) { if(error.code==='ENOENT')return true;logError('Upload cleanup failed',error);return false; }
 }
 function storedReference(category,filename) {
  return category==='taskCard' ? `private-task-cards/${filename}` : `uploads/profile-images/${filename}`;
