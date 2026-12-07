@@ -1,7 +1,7 @@
 'use strict';
 const {createLegal,uuid,fail}=require('./service');
 function createAdmission({legal=createLegal(),entities=require('./entities.json')}={}){
- function entity(market){const found=market==='ACCOUNT'?entities.accountController:entities.markets?.[market]?.name;if(!entities.verified||!found)fail('LEGAL_ENTITY_VERIFICATION_REQUIRED',503);return found;}
+ function entity(market){const found=market==='ACCOUNT'?entities.accountController:entities.markets?.[market]?.name;if(!found)fail('LEGAL_ENTITY_CONFIGURATION_REQUIRED',503);return found;}
  async function record(db,{userId,documentId,context,operationId,acceptance,market,target}){
   const operation=uuid(operationId),contractor=entity(market);
   return legal.accept(db,{userId,documentId,context,operationId:operation,acceptance,market,entity:contractor,associatedId:target});

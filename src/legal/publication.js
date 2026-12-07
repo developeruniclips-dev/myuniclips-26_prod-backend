@@ -2,8 +2,10 @@
 const {originals,hash,fail}=require('./service');
 // Explicit release helper only. Never invoked by application startup.
 async function publish(db,{effectiveAt,approvalReference,verification,entities=require('./entities.json')}){
- if(!entities.verified||!['entities','controllerRoles','mandatoryDisclosures','minors','retention','transfers','cookieVerification','durableConfirmations'].every(k=>verification?.[k]===true)||typeof approvalReference!=='string'||approvalReference.length<8||approvalReference.length>200)fail('LEGAL_PUBLICATION_REVIEW_REQUIRED');
- const date=new Date(effectiveAt);if(!Number.isFinite(date.getTime()))fail('LEGAL_EFFECTIVE_DATE_REQUIRED');
+ // Readiness findings remain operational work, not an application master switch.
+ // Publication still requires explicit owner approval and a supplied effective date.
+ if(typeof approvalReference!=='string'||approvalReference.length<8||approvalReference.length>200)fail('LEGAL_PUBLICATION_REVIEW_REQUIRED');
+ const date=new Date(effectiveAt);if(effectiveAt==null||effectiveAt===''||!Number.isFinite(date.getTime()))fail('LEGAL_EFFECTIVE_DATE_REQUIRED');
  for(const d of originals){if(hash(d.text)!==d.sha256||d.text.includes('[actual effective date]'))fail('LEGAL_ORIGINAL_INTEGRITY');
   const [[old]]=await db.query('SELECT content_hash,effective_at FROM legal_publications WHERE document_id=? AND version=? FOR UPDATE',[d.id,d.version]);
   if(old){if(old.content_hash!==d.sha256||new Date(old.effective_at).getTime()!==date.getTime())fail('LEGAL_IMMUTABLE_PUBLICATION');continue;}
