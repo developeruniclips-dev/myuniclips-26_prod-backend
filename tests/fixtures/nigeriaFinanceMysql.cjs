@@ -1,6 +1,12 @@
 'use strict';
 const crypto=require('node:crypto');
 async function database(){const d=await require('./paystackPayoutMysql.cjs').database(),{pool}=d;
+ // This legacy-contract fixture must still include the current deployed legal tables.
+ // Empty contracts deliberately exercise prospective-only treatment, without backfill.
+ if(process.env.TASK8G_LEGACY_FINANCE_SCHEMA==='1'){
+  const legal=require('node:fs').readFileSync(require('node:path').resolve(__dirname,'../../src/legal/migration.sql'),'utf8').replace(/--[^\n]*/g,'');
+  for(const sql of legal.split(';').map(x=>x.trim()).filter(x=>/^CREATE TABLE task6_(order_contracts|refund_approvals|refund_effects)\b/.test(x)))await pool.query(sql);
+ }
  await pool.query("CREATE TABLE support_cases(id INT PRIMARY KEY AUTO_INCREMENT,user_id INT NOT NULL,status VARCHAR(20) NOT NULL DEFAULT 'OPEN',subject VARCHAR(180),description TEXT)");
  const [[o]]=await pool.query('SELECT * FROM paystack_ng_orders WHERE id=?',[d.allocation.order_id]),[[t]]=await pool.query('SELECT * FROM paystack_ng_transactions WHERE order_id=?',[o.id]);
  const state={refundCalls:0,disputeCalls:0,refundStatus:'pending',refunds:new Map(),disputes:new Map(),timeout:false};

@@ -48,7 +48,7 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
    const earned=S.minor(a.scholar_minor),r=released.get(a.order_id)||0,c=consumed.get(a.order_id)||0;
    if(r>earned||c>r)S.fail('LEDGER_CONFLICT');
    // Owner explicitly excludes the completed recovery's original allocation from Task 3 release/acceptance.
-   const recoveryProtected=Number(a.subject_id)===3841&&Number(a.scholar_id)===50;
+   const recoveryProtected=a.order_id==='e3953de6-9b40-4dee-a61f-c8292682f016'||Number(a.purchase_id)===2&&Number(a.subject_id)===3841&&Number(a.scholar_id)===50;
    const financialHold=finance.holds.has(a.order_id)||recoveryProtected||!!p.adjustments?.length||alerts.some(e=>!e.order_id||e.order_id===a.order_id);
    const position=require('../nigeriaFinance/effects').balance({earned,released:r,paid:paid.get(a.order_id)||0,reserved:reserved.get(a.order_id)||0,refunded:finance.shares.get(a.order_id)?.scholarMinor||0,hold:financialHold});
    const row={orderId:a.order_id,purchaseId:a.purchase_id,earnedMinor:earned,releasedMinor:r,availableMinor:position.availableMinor,cancelledMinor:position.cancelledMinor,paidMinor:paid.get(a.order_id)||0,reservedMinor:reserved.get(a.order_id)||0,paidAt:p.created_at,financialHold};

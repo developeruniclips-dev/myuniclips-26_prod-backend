@@ -19,8 +19,8 @@ async function database(){
  await pool.query("INSERT INTO countries VALUES(1,'Synthetic Finland','FI')");await pool.query("INSERT INTO universities VALUES(1,'Fixture FI University','FFI',1)");
  await pool.query("INSERT INTO scholar_profile(user_id,university,degree,approved) VALUES(51,'Fixture NG University (FNG)','Engineering',1),(60,'Fixture FI University (FFI)','Engineering',1)");
  let seq=8000,providerSequence=0;
- async function scope({scholarId=50,country='NG',approved=1}={}){
-  const subjectId=++seq;await pool.query("INSERT INTO subjects VALUES(?,'Synthetic commercial course',?,'Engineering',6)",[subjectId,country==='NG'?2:1]);
+ async function scope({scholarId=50,country='NG',approved=1,subjectId=++seq}={}){
+  await pool.query("INSERT INTO subjects VALUES(?,'Synthetic commercial course',?,'Engineering',6)",[subjectId,country==='NG'?2:1]);
   const [r]=await pool.query("INSERT INTO scholar_subjects(subject_id,scholar_user_id,degree,approved) VALUES(?,?,'Engineering',?)",[subjectId,scholarId,approved]);
   const offeringId=Number(r.insertId);await pool.query("INSERT INTO course_workflows(offering_id,state) VALUES(?,'DRAFT')",[offeringId]);
   for(const i of [1,2])await pool.query("INSERT INTO videos(subject_id,scholar_user_id,approved,title,description,sequence_index,video_url,is_free) VALUES(?,?,0,?,'Synthetic lesson',?,?,?)",[subjectId,scholarId,'Lesson '+i,i,'https://vimeo.com/'+(subjectId*10+i),i===1?1:0]);

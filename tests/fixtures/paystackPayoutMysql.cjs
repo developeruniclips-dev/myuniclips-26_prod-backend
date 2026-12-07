@@ -1,7 +1,7 @@
 'use strict';
 const a=require('node:assert/strict'),crypto=require('node:crypto'),speakeasy=require('speakeasy');
 const E=require('./paystackEligibilityMysql.cjs'),S=require('../../src/services/nigeriaPayouts/security'),A=require('../../src/utils/authSecurity');
-async function database(){
+async function database(scopeOptions={}){
  a.equal(process.env.PAYSTACK_PAYOUT_ISOLATED_TEST,'1');Reflect.set(process.env,'JWT_SECRET',crypto.randomBytes(48).toString('hex'));const db=await E.database(),pool=db.pool;
  await pool.query('ALTER TABLE users ADD password VARCHAR(255),ADD refresh_token VARCHAR(150),ADD refresh_token_expires DATETIME,ADD last_activity DATETIME,ADD two_factor_enabled TINYINT DEFAULT 0,ADD two_factor_secret VARCHAR(150),ADD two_factor_backup_codes JSON,ADD locked_until DATETIME,ADD failed_login_attempts INT DEFAULT 0,ADD last_failed_login DATETIME');
  for(const ddl of require('../../src/services/scholarBank/schema').statements)await pool.query(ddl);
@@ -9,7 +9,7 @@ async function database(){
  for(const id of [3,4,14,15,50,51,60])await pool.query("UPDATE users SET password='synthetic-password-hash',refresh_token=?,refresh_token_expires=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 30 DAY),last_activity=UTC_TIMESTAMP(),two_factor_enabled=?,two_factor_secret=?,two_factor_backup_codes=? WHERE id=?",['sha256:'+crypto.randomBytes(32).toString('hex'),id===4?1:0,id===4?secret:null,JSON.stringify({v:1,codes:[],lastStep:-1,challenge:null}),id]);
  const claims=async id=>{const [[u]]=await pool.query('SELECT * FROM users WHERE id=?',[id]);return {id,session:A.credentialBinding(u),roles:['SuperAdmin']};};
  const owner=await claims(4),admin=await claims(3),scholar=await claims(50),other=await claims(51),learner=await claims(14);
- const sc=await db.scope(),w=await db.composition();await w.submit(sc);await w.publish(sc);await w.buy(sc);
+ const sc=await db.scope(scopeOptions),w=await db.composition();await w.submit(sc);await w.publish(sc);await w.buy(sc);
  const [[allocation]]=await pool.query('SELECT * FROM paystack_ng_allocations WHERE subject_id=?',[sc.subjectId]);
  const policy=S.policy({ownerApproved:true,frequency:'manual',feeBearer:'platform',holdDays:0,minimumMinor:0,feeReserveMinor:1000,approvalReference:'SYNTHETIC-TEST-POLICY-ONLY'});
  const state={time:Date.now(),funding:10000000,postCalls:0,finalizeCalls:0,status:'pending',failPost:false,failVerify:false,mismatch:null,remote:new Map(),recipients:new Map(),emails:[],executionEnabled:true};
