@@ -14,6 +14,8 @@ videoRoutes.get('/:id/readiness',authMiddleware,require('../controller/videoCont
 videoRoutes.get('/limits', (req, res) => res.json(require('../config/courseLimits')));
 videoRoutes.get('/scholar/courses/:subjectId', authMiddleware, authorizeRoles('Scholar'), requireCurrentScholar, content.getCourseContent);
 videoRoutes.put('/scholar/courses/:subjectId/order', authMiddleware, authorizeRoles('Scholar'), content.reorderCourse);
+videoRoutes.get('/offerings/:offeringId/draft-lessons/:lessonId/readiness',authMiddleware,content.draftReadiness);
+videoRoutes.delete('/draft/:id',authMiddleware,authorizeRoles('Scholar'),content.removeDraft);
 videoRoutes.patch('/my/:id', authMiddleware, authorizeRoles('Scholar'), content.editVideo);
 
 videoRoutes.get('/all-videos', getAllVideos);

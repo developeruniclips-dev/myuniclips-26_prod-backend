@@ -6,7 +6,7 @@ async function roles(db,userId){return (await db.query('SELECT r.name FROM user_
 async function workflow(db,offeringId){
  await db.query('INSERT IGNORE INTO course_workflows (offering_id) VALUES (?)',[offeringId]);
  const [[row]]=await db.query('SELECT * FROM course_workflows WHERE offering_id=?',[offeringId]);
- if(!row||!['DRAFT','CHANGES_REQUESTED','SUBMITTED_FOR_REVIEW','PUBLISHED'].includes(row.state))fail(503,'Course workflow is unavailable');return row;
+ if(!row||!['DRAFT','CHANGES_REQUESTED','SUBMITTED_FOR_REVIEW','PUBLISHED'].includes(row.state))fail(503,'Course workflow is unavailable');return require('./courseEditing').effective(row);
 }
 async function editable(db,scholarId,subjectId){
  if(!(await roles(db,scholarId)).includes('Scholar'))fail(403,'Current Scholar permission required');
@@ -57,7 +57,8 @@ function createCourseWorkflow(pool,readiness,{payments=require('./paystackNigeri
    await checkActor(db,actor,ctx,action);const offering=await ownedCourse(db,ctx.scholarId,ctx.subjectId);
    if(Number(offering.id)!==Number(offeringId))fail(409,'Course relationship changed');
    const state=await workflow(db,offering.id);
-   if(action==='submit'?!EDITABLE.has(state.state):state.state!=='SUBMITTED_FOR_REVIEW'&&!(action==='publish'&&state.state==='PUBLISHED'&&payments.enabled()))fail(409,'Course state changed; reload before acting');
+   const allowed=action==='submit'?EDITABLE.has(state.state):action==='reopen'?['PUBLISHED','SUBMITTED_FOR_REVIEW'].includes(state.state):state.state==='SUBMITTED_FOR_REVIEW'||action==='publish'&&state.state==='PUBLISHED'&&payments.enabled();
+   if(!allowed)fail(409,'Course state changed; reload before acting');
    await noUploads(db,offering.id);const videos=await courseVideos(db,ctx.scholarId,ctx.subjectId);
    if(['submit','publish'].includes(action))validLessons(videos,ctx.subjectId,ctx.scholarId);
    return {state,offering,videos,proof:fingerprint(videos)};
@@ -69,6 +70,19 @@ function createCourseWorkflow(pool,readiness,{payments=require('./paystackNigeri
    await noUploads(db,offering.id);const videos=await courseVideos(db,ctx.scholarId,ctx.subjectId);
    if(Number(offering.id)!==Number(offeringId)||state.state!==snapshot.state.state||Number(state.revision)!==Number(snapshot.state.revision)||fingerprint(videos)!==snapshot.proof)fail(409,'Course changed during review; reload and retry');
    const next=action==='submit'?'SUBMITTED_FOR_REVIEW':action==='publish'?'PUBLISHED':'CHANGES_REQUESTED';
+   const editing=require('./courseEditing'),draft=editing.draft(state);
+   if(action==='reopen'&&state.state==='PUBLISHED'){
+    await editing.save(db,offering.id,editing.create(videos,feedback,actor.id));
+    await audit(db,actor,'COURSE_OPEN_EDITING','course_workflow',offering.id,{previous:'PUBLISHED',next:'CHANGES_REQUESTED',lessonCount:videos.length,reason:feedback,publishedRevisionPreserved:true});
+    return {success:true,state:'CHANGES_REQUESTED',isEditDraft:true};
+   }
+   if(draft&&action!=='publish'){
+    draft.state=next;draft.feedback=feedback;
+    if(action==='submit')draft.submittedAt=new Date().toISOString();
+    await editing.save(db,offering.id,draft);
+    await audit(db,actor,`COURSE_${action.toUpperCase().replaceAll('-','_')}`,'course_workflow',offering.id,{previous:state.state,next,lessonCount:videos.length,publishedRevisionPreserved:true,...(feedback?{reason:feedback}:{})});
+    return {success:true,state:next,isEditDraft:true};
+   }
    if(action==='publish'){
     validLessons(videos,ctx.subjectId,ctx.scholarId);if(body.confirmation!==`PUBLISH COURSE ${offeringId}`||Number(body.count)!==videos.length)fail(400,'Confirm the exact course and complete lesson count');
     if(state.state==='PUBLISHED'){
@@ -76,7 +90,8 @@ function createCourseWorkflow(pool,readiness,{payments=require('./paystackNigeri
      const paymentEligibility=await payments.provision(db,{...ctx,offeringId:Number(offering.id),actor});
      return {success:true,state:'PUBLISHED',replay:true,paymentEligibility};
     }
-    await db.query('UPDATE videos SET approved=1 WHERE subject_id=? AND scholar_user_id=?',[ctx.subjectId,ctx.scholarId]);
+    if(draft)await editing.publish(db,offering,ctx,draft);
+    else await db.query('UPDATE videos SET approved=1 WHERE subject_id=? AND scholar_user_id=? AND retired_at IS NULL',[ctx.subjectId,ctx.scholarId]);
    }
    await db.query(`UPDATE course_workflows SET state=?,revision=revision+1,feedback=?,
     submitted_by=IF(?='SUBMITTED_FOR_REVIEW',?,submitted_by),submitted_at=IF(?='SUBMITTED_FOR_REVIEW',NOW(),submitted_at),
@@ -86,7 +101,7 @@ function createCourseWorkflow(pool,readiness,{payments=require('./paystackNigeri
    return {success:true,state:next,...(paymentEligibility?{paymentEligibility}:{})};
   });
  }
- async function reserve(db,scholarId,subjectId,size){const {offering}=await editable(db,scholarId,subjectId);const videos=await courseVideos(db,scholarId,subjectId);await noUploads(db,offering.id);validateUpload(videos,size);const id=crypto.randomUUID();await db.query("INSERT INTO course_workflow_uploads (id,offering_id,state) VALUES (?,?,'UPLOADING')",[id,offering.id]);await touch(db,offering.id);return {id,offeringId:offering.id,sequence:Math.max(0,...videos.map(v=>Number(v.sequence_index)))+1};}
+ async function reserve(db,scholarId,subjectId,size,replaceId){const {offering,state}=await editable(db,scholarId,subjectId);const videos=await courseVideos(db,scholarId,subjectId);await noUploads(db,offering.id);require('./courseEditing').uploadPlan(state,videos,size,replaceId);const id=crypto.randomUUID();await db.query("INSERT INTO course_workflow_uploads (id,offering_id,state) VALUES (?,?,'UPLOADING')",[id,offering.id]);await touch(db,offering.id);return {id,offeringId:offering.id,...(replaceId!==undefined?{replaceId:String(replaceId)}:{}),sequence:Math.max(0,...videos.map(v=>Number(v.sequence_index)))+1};}
  async function finish(db,reservation){await db.query('DELETE FROM course_workflow_uploads WHERE id=?',[reservation.id]);await touch(db,reservation.offeringId);}
  async function ambiguous(reservation){if(reservation)await pool.query("UPDATE course_workflow_uploads SET state='RECONCILIATION_REQUIRED' WHERE id=?",[reservation.id]);}
  async function list(actor,query={}){
@@ -94,10 +109,10 @@ function createCourseWorkflow(pool,readiness,{payments=require('./paystackNigeri
   const args=[],filter=query.state&&query.state!=='ALL'?query.state:null;
   if(filter&&!['DRAFT','SUBMITTED_FOR_REVIEW','CHANGES_REQUESTED','PUBLISHED'].includes(filter))fail(400,'Invalid course status');
   if(filter)args.push(filter);
-  return require('./operations/data').paginate(pool,`ss.id,ss.subject_id,ss.scholar_user_id,s.name AS course,u.fname,u.lname,COALESCE(cw.state,'DRAFT') AS state,cw.feedback,cw.submitted_at,cw.reviewed_at,COALESCE(cv.hidden,0) AS public_hidden,COALESCE(cv.revision,0) AS visibility_revision,
-   (SELECT COUNT(*) FROM videos v WHERE v.subject_id=ss.subject_id AND v.scholar_user_id=ss.scholar_user_id) AS lesson_count`,
+  return require('./operations/data').paginate(pool,`ss.id,ss.subject_id,ss.scholar_user_id,s.name AS course,u.fname,u.lname,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(cw.edit_draft,'$.state')),cw.state,'DRAFT') AS state,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(cw.edit_draft,'$.feedback')),cw.feedback) AS feedback,cw.submitted_at,cw.reviewed_at,COALESCE(cv.hidden,0) AS public_hidden,COALESCE(cv.revision,0) AS visibility_revision,
+   COALESCE(JSON_LENGTH(JSON_EXTRACT(cw.edit_draft,'$.lessons')),(SELECT COUNT(*) FROM videos v WHERE v.subject_id=ss.subject_id AND v.scholar_user_id=ss.scholar_user_id AND v.retired_at IS NULL)) AS lesson_count`,
    `FROM scholar_subjects ss JOIN subjects s ON s.id=ss.subject_id JOIN users u ON u.id=ss.scholar_user_id LEFT JOIN course_workflows cw ON cw.offering_id=ss.id LEFT JOIN course_visibility cv ON cv.offering_id=ss.id
-   WHERE EXISTS (SELECT 1 FROM videos v WHERE v.subject_id=ss.subject_id AND v.scholar_user_id=ss.scholar_user_id)${filter?" AND COALESCE(cw.state,'DRAFT')=?":''}`,args,query,"COALESCE(cw.state,'DRAFT')='SUBMITTED_FOR_REVIEW' DESC,ss.id DESC");
+   WHERE EXISTS (SELECT 1 FROM videos v WHERE v.subject_id=ss.subject_id AND v.scholar_user_id=ss.scholar_user_id)${filter?" AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(cw.edit_draft,'$.state')),cw.state,'DRAFT')=?":''}`,args,query,"COALESCE(JSON_UNQUOTE(JSON_EXTRACT(cw.edit_draft,'$.state')),cw.state,'DRAFT')='SUBMITTED_FOR_REVIEW' DESC,ss.id DESC");
  }
  return {transition,reserve,finish,ambiguous,list};
 }

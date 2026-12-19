@@ -32,7 +32,7 @@ const VideoModel = {
   getAllVideos: (page={before:2147483647,limit:100},buyerId) => {page={...page,kind:'created'};const sort=orderedClause(page,'v');const visibility=publicVisibilitySql('ss');return readQuery(pool,`
     SELECT
       v.*, ${sort.select}, NOT (${visibility}) AS public_hidden,
-      v.id=(SELECT first.id FROM videos first WHERE first.subject_id=v.subject_id AND first.scholar_user_id=v.scholar_user_id ORDER BY first.sequence_index,first.id LIMIT 1) AS is_first_preview,
+      v.id=(SELECT first.id FROM videos first WHERE first.subject_id=v.subject_id AND first.scholar_user_id=v.scholar_user_id AND first.retired_at IS NULL ORDER BY first.sequence_index,first.id LIMIT 1) AS is_first_preview,
       u.fname AS scholar_fname,
       u.lname AS scholar_lname,
       s.name AS subject_name,
@@ -95,7 +95,7 @@ const VideoModel = {
 
   findBySubject: (subjectId) => pool.query("SELECT * FROM videos WHERE subject_id = ? ORDER BY sequence_index", [subjectId]),
 
-  findByScholar: (scholarId,page={before:2147483647,limit:100}) => {page={...page,kind:"created"};const sort=orderedClause(page);return readQuery(pool,"SELECT *, "+sort.select+" FROM videos WHERE scholar_user_id = ? AND "+sort.where+" ORDER BY "+sort.order+" LIMIT ?", [scholarId,...sort.args,page.limit+1]);},
+  findByScholar: (scholarId,page={before:2147483647,limit:100}) => {page={...page,kind:"created"};const sort=orderedClause(page);return readQuery(pool,"SELECT *, "+sort.select+" FROM videos WHERE scholar_user_id = ? AND retired_at IS NULL AND "+sort.where+" ORDER BY "+sort.order+" LIMIT ?", [scholarId,...sort.args,page.limit+1]);},
 
   countByScholarAndSubject: (scholarId, subjectId) => pool.query(
     "SELECT COUNT(*) as count FROM videos WHERE scholar_user_id = ? AND subject_id = ?",

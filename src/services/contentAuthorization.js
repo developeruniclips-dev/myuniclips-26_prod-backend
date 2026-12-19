@@ -43,7 +43,7 @@ function createContentAuthorization(pool){
       AND ${activeEntitlementSql('owned_access')}) AS _active
     FROM (${target}) target JOIN subjects s ON s.id=target.subject_id
     LEFT JOIN users scholar ON scholar.id=target.scholar_user_id
-    JOIN videos v ON v.subject_id=target.subject_id AND v.scholar_user_id=target.scholar_user_id
+    JOIN videos v ON v.subject_id=target.subject_id AND v.scholar_user_id=target.scholar_user_id AND v.retired_at IS NULL
     LEFT JOIN scholar_subjects ss ON ss.subject_id=target.subject_id AND ss.scholar_user_id=target.scholar_user_id
     LEFT JOIN scholar_profile sp ON sp.user_id=ss.scholar_user_id
     LEFT JOIN course_workflows cw ON cw.offering_id=ss.id

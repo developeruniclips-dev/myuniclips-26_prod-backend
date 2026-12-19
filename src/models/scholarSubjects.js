@@ -40,7 +40,7 @@ const ScholarSubjectModel = {
                 ss.degree, 
                 ss.expertise, 
                 ss.approved,
-                COALESCE(cw.state,'DRAFT') AS workflow_state,
+                COALESCE(JSON_UNQUOTE(JSON_EXTRACT(cw.edit_draft,'$.state')),cw.state,'DRAFT') AS workflow_state,
                 s.bundle_price,
                 COALESCE(sp_stats.sales_count, 0) as sales_count,
                 COALESCE(sp_stats.total_revenue, 0) as total_revenue,

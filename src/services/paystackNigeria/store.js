@@ -44,7 +44,7 @@ function createMysqlStore({ pool, resolveHistoricalSales, schemaMetadata, transa
                     AND EXISTS (SELECT 1 FROM videos v WHERE v.subject_id=s.id AND v.scholar_user_id=n.scholar_id AND v.approved=1)
                     ${commercialEligibility?`AND (ss.degree IS NULL OR ss.degree=s.degree_programmes)
                     AND EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=n.scholar_id AND r.name='Scholar')
-                    AND NOT EXISTS(SELECT 1 FROM videos v WHERE v.subject_id=s.id AND v.scholar_user_id=n.scholar_id AND COALESCE(v.approved,0)<>1)`:''}`,
+                    AND NOT EXISTS(SELECT 1 FROM videos v WHERE v.subject_id=s.id AND v.scholar_user_id=n.scholar_id AND v.retired_at IS NULL AND COALESCE(v.approved,0)<>1)`:''}`,
                 [subjectId, scholarId, merchantAccount, environment]);
                 if (rows.length !== 1) fail('OFFERING_UNAVAILABLE');
                 return { currency: rows[0].currency, totalMinor: number(rows[0].total_minor),publicHidden:Number(rows[0].public_hidden)===1,

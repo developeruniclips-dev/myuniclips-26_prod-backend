@@ -39,8 +39,11 @@ async function ownedCourse(db, scholarId, subjectId) {
     return rows[0];
 }
 async function courseVideos(db, scholarId, subjectId) {
+    const [[state]] = await db.query('SELECT cw.* FROM course_workflows cw JOIN scholar_subjects ss ON ss.id=cw.offering_id WHERE ss.scholar_user_id=? AND ss.subject_id=?', [scholarId, subjectId]);
+    const draft=require('../services/courseEditing').draft(state);
+    if(draft)return draft.lessons;
     const [rows] = await db.query(`SELECT * FROM videos WHERE scholar_user_id = ? AND subject_id = ? ORDER BY sequence_index, id`, [scholarId, subjectId]);
-    return rows;
+    return rows.filter(v=>!v.retired_at);
 }
 // Content mutations share this short database lock; release it before provider I/O.
 async function withCourseLock(pool, scholarId, subjectId, work) {
@@ -58,8 +61,15 @@ async function withCourseLock(pool, scholarId, subjectId, work) {
     }
 }
 async function reorder(db, scholarId, subjectId, ids) {
-    const {offering}=await require('../services/courseWorkflow').editable(db,scholarId,subjectId);
+    const {offering,state}=await require('../services/courseWorkflow').editable(db,scholarId,subjectId);
     const videos = await courseVideos(db, scholarId, subjectId);
+    const draft=require('../services/courseEditing').draft(state);
+    if(draft){
+        if(!Array.isArray(ids)||ids.length!==videos.length||new Set(ids.map(String)).size!==videos.length||ids.some(id=>!videos.some(v=>String(v.id)===String(id))))fail(409,'Lessons changed. Submit every lesson exactly once');
+        draft.lessons=ids.map((id,i)=>({...videos.find(v=>String(v.id)===String(id)),sequence_index:i+1}));
+        await require('../services/courseWorkflow').noUploads(db,offering.id);
+        await require('../services/courseEditing').save(db,offering.id,draft);return;
+    }
     const order = validateOrder(videos, ids);
     await db.beginTransaction();
     try {

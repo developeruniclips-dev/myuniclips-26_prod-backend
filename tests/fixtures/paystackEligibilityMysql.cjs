@@ -8,6 +8,8 @@ async function database(){
  await pool.query('ALTER TABLE scholar_profile ADD id INT NOT NULL AUTO_INCREMENT UNIQUE');
  await pool.query('ALTER TABLE course_workflows ADD revision INT NOT NULL DEFAULT 0,ADD feedback TEXT NULL,ADD legacy_published TINYINT NOT NULL DEFAULT 0,ADD submitted_by INT NULL,ADD submitted_at DATETIME NULL,ADD reviewed_by INT NULL,ADD reviewed_at DATETIME NULL');
  await pool.query('ALTER TABLE videos ADD sequence_index INT NOT NULL DEFAULT 1,ADD description TEXT NULL,ADD video_url TEXT NULL,ADD is_free TINYINT DEFAULT 0,ADD price DECIMAL(10,2) DEFAULT 0,ADD created_at DATETIME DEFAULT CURRENT_TIMESTAMP');
+ await pool.query('ALTER TABLE course_workflows ADD edit_draft JSON NULL');
+ await pool.query('ALTER TABLE videos ADD retired_at DATETIME NULL');
  await pool.query("CREATE TABLE course_workflow_uploads(id CHAR(36) PRIMARY KEY,offering_id INT NOT NULL,state VARCHAR(40) NOT NULL,FOREIGN KEY(offering_id) REFERENCES course_workflows(offering_id))");
  await pool.query('CREATE TABLE admin_activity_log(id INT AUTO_INCREMENT PRIMARY KEY,user_id INT,action VARCHAR(100),target_type VARCHAR(50),target_id INT,details JSON,created_at DATETIME DEFAULT CURRENT_TIMESTAMP)');
  // Optional older-writer tables are present to exercise coexistence/census paths.

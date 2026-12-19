@@ -36,7 +36,7 @@ function createPublicationEligibility({config,metadata,store,assertConnection}={
      OR sp.university COLLATE utf8mb4_general_ci=CONCAT(u.name,' (',u.short_name,')') COLLATE utf8mb4_general_ci)
    AND EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=ss.scholar_user_id AND r.name='Scholar')
    AND EXISTS(SELECT 1 FROM videos v WHERE v.subject_id=s.id AND v.scholar_user_id=ss.scholar_user_id AND v.approved=1)
-   AND NOT EXISTS(SELECT 1 FROM videos v WHERE v.subject_id=s.id AND v.scholar_user_id=ss.scholar_user_id AND COALESCE(v.approved,0)<>1)
+   AND NOT EXISTS(SELECT 1 FROM videos v WHERE v.subject_id=s.id AND v.scholar_user_id=ss.scholar_user_id AND v.retired_at IS NULL AND COALESCE(v.approved,0)<>1)
    LIMIT 2 FOR SHARE NOWAIT`,scope);
   if(rows.length!==1||n(rows[0].id)!==offeringId)deny('PAYSTACK_ELIGIBILITY_CONTEXT_REQUIRED');
   const [roles]=await q("SELECT r.name FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? FOR SHARE NOWAIT",[actor?.id]);

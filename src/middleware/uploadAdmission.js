@@ -16,8 +16,9 @@ async function videoAdmission(req,res,next) {
   }
   if(typeof subjectId!=='string'&&typeof subjectId!=='number')return res.status(400).json({message:'Invalid course identifier'});
   req.uploadSubjectId=positiveId(subjectId);
-  await require('../services/courseWorkflow').editable(pool,req.user.id,req.uploadSubjectId);
-  validateUpload(await courseVideos(pool,req.user.id,req.uploadSubjectId),1);
+  const {state}=await require('../services/courseWorkflow').editable(pool,req.user.id,req.uploadSubjectId);
+  if(req.query.replaceVideoId!==undefined&&(typeof req.query.replaceVideoId!=='string'||req.query.replaceVideoId.length>64))return res.status(400).json({message:'Invalid replacement lesson'});
+  require('../services/courseEditing').uploadPlan(state,await courseVideos(pool,req.user.id,req.uploadSubjectId),1,req.query.replaceVideoId);
   next();
  } catch(error){if(error.status)return res.status(error.status).json({message:error.message});logError('Upload admission failed',error);res.status(503).json({message:'Unable to verify upload permissions'});}
 }

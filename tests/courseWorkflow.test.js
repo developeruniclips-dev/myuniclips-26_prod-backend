@@ -4,11 +4,15 @@ const leaseScope=new (require('node:async_hooks').AsyncLocalStorage)();
 if(process.env.COURSE_WORKFLOW_ISOLATED_TEST!=='1')throw Error('Explicit local workflow fixture required');
 require('../src/utils/uploadBarrier').shared.resume(); // Explicit isolated fixture admission.
 process.env.JWT_SECRET=require('node:crypto').randomBytes(32).toString('hex');process.env.ADMIN_IP_WHITELIST_ENABLED='false';
+let uploadCount=0;
 let actual,pool,service,server,base,providerMode={},providerAdapter,connections=0,providerState='READY',blockReady,releaseReady,providerReads=0,failAudit=false,queries=[];
 const inject=(file,value)=>{const f=require.resolve(file);require.cache[f]={id:f,filename:f,loaded:true,exports:value};};
 function instrument(db,isConnection=false,scope){return new Proxy(db,{get(t,k){if(k==='query')return async(sql,args)=>{const text=typeof sql==='string'?sql:sql.sql;assert.doesNotMatch(text,/\b(CREATE|ALTER|DROP|TRUNCATE)\b/i);queries.push(text);if(failAudit&&text.startsWith('INSERT INTO admin_activity_log'))throw Error('SYNTHETIC_PRIVATE_ERROR');return t.query(sql,args);};if(k==='getConnection')return async()=>{const owner=leaseScope.getStore();connections++;if(owner)owner.connections++;return instrument(await t.getConnection(),true,owner);};if(['release','destroy'].includes(k)&&isConnection)return()=>{connections--;if(scope)scope.connections--;t[k]();};const value=t[k];return typeof value==='function'?value.bind(t):value;}});}
 const readiness={async read(){providerReads++;assert.equal(leaseScope.getStore()?.connections??connections,0,'This operation must release its DB connection before provider readiness');if(blockReady){blockReady=false;await new Promise(r=>releaseReady=r);}return {state:providerState,policyVerified:providerState==='READY'};}};
 const actor=id=>({id,roles:['SuperAdmin']});
+async function openEditing(){await submit();await publish();return service.transition(actor(4),1,'reopen',{reason:'Owner requested correction of published lessons'});}
+async function draftContent(){return (await http('/videos/scholar/courses/10',7)).body;}
+async function draftUpload(replaceId){const form=new FormData(),doc=require('../src/legal/documents.json').find(d=>d.id==='earnings');form.append('operationId',require('node:crypto').randomUUID());form.append('legalAcceptance',JSON.stringify({accepted:true,version:doc.version,sha256:doc.sha256}));form.append('title','Corrected lesson');form.append('description','Verified synthetic replacement');form.append('subjectId','10');form.append('video',new Blob([require('./fixtures/uploadFiles').mp4],{type:'video/mp4'}),'synthetic.mp4');const r=await fetch(base+'/videos?subjectId=10'+(replaceId!==undefined?'&replaceVideoId='+encodeURIComponent(replaceId):''),{method:'POST',headers:{Authorization:'Bearer '+await token(7)},body:form});return {status:r.status,body:await r.json()};}
 async function state(){return (await actual.query('SELECT * FROM course_workflows WHERE offering_id=1'))[0][0];}
 async function token(id){const[[row]]=await actual.query('SELECT * FROM users WHERE id=?',[id]);return jwt.sign({id,roles:id===7?['Scholar']:id===3?['Admin']:id===4?['SuperAdmin']:['Learner'],purpose:'access',session:require('../src/utils/authSecurity').credentialBinding(row)},process.env.JWT_SECRET,{expiresIn:'1h'});}
 async function http(route,id=7,method='GET',body){const r=await fetch(base+route,{method,headers:{...(id?{Authorization:'Bearer '+await token(id)}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,body:await r.json()};}
@@ -42,7 +46,7 @@ test.before(async()=>{
  await actual.query('ALTER TABLE users ADD email VARCHAR(50)');await actual.query("UPDATE users SET email=CONCAT('synthetic',id,'@example.invalid')");
  const legalSql=fs.readFileSync(path.join(__dirname,'../src/legal/migration.sql'),'utf8').replace(/^--.*$/gm,'');for(const stmt of legalSql.split(';').filter(x=>x.trim()))await actual.query(stmt);
  for(const d of require('../src/legal/documents.json'))await actual.query('INSERT INTO legal_publications(document_id,version,content_hash,content_text,effective_at,published_at,approval_reference) VALUES(?,?,?,?,?,?,?)',[d.id,d.version,d.sha256,d.text,'2026-01-01','2026-01-01','SYNTHETIC ISOLATED ONLY']);
- pool=instrument(actual);inject('../src/config/db',{pool});providerAdapter=require('./fixtures/vimeoPolicy').syntheticVimeo({beforeRequest(){assert.equal(connections,0);},state:()=>providerMode});inject('../src/config/vimeo',{...providerAdapter,upload(file,opts,done){assert.equal(connections,0);assert.deepEqual(opts.privacy,{view:'nobody',embed:'private',download:false});providerAdapter.uploaded('/videos/900999',opts);done('/videos/900999');}});
+ pool=instrument(actual);inject('../src/config/db',{pool});providerAdapter=require('./fixtures/vimeoPolicy').syntheticVimeo({beforeRequest(){assert.equal(connections,0);},state:()=>providerMode});inject('../src/config/vimeo',{...providerAdapter,upload(file,opts,done){assert.equal(connections,0);assert.deepEqual(opts.privacy,{view:'nobody',embed:'private',download:false});const uri='/videos/'+(900999+uploadCount++);providerAdapter.uploaded(uri,opts);done(uri);}});
  service=require('../src/services/courseWorkflow').createCourseWorkflow(pool,readiness);
  const app=express();app.use(express.json());app.use('/videos',require('../src/routes/videoRoutes'));app.use('/library',require('../src/routes/libraryRoutes'));app.use('/operations',require('../src/routes/operationsRoutes'));server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));base='http://127.0.0.1:'+server.address().port;
 });
@@ -59,7 +63,7 @@ test('500 public catalogue openings coalesce, while later hiding and private ent
  assert.equal(buyer.status,200);assert.equal(buyer.body.videos.length,2);assert.equal(nonbuyer.status,200);assert.equal(nonbuyer.body.videos.length,0);
  assert.deepEqual((await actual.query('SELECT * FROM subject_purchases'))[0],purchase);
 });
-test.beforeEach(async()=>{providerState='READY';providerMode={};providerAdapter.assets.clear();blockReady=false;releaseReady=null;failAudit=false;queries=[];providerReads=0;await actual.query('DELETE FROM user_roles WHERE user_id=7');await actual.query('INSERT INTO user_roles VALUES(7,4)');await actual.query('DELETE FROM course_workflow_uploads');await actual.query('DELETE FROM admin_activity_log');await actual.query('DELETE FROM course_visibility');await actual.query('DELETE FROM videos');await actual.query('DELETE FROM subject_purchases');await actual.query("UPDATE course_workflows SET state='DRAFT',revision=0,legacy_published=0,feedback=NULL");await actual.query('UPDATE scholar_subjects SET approved=1');await actual.query('UPDATE scholar_profile SET approved=1');await actual.query("INSERT INTO videos(id,subject_id,scholar_user_id,sequence_index,approved,is_free,title,description,price,video_url) VALUES(101,10,7,1,0,1,'First','Synthetic',0,'https://vimeo.com/900101'),(102,10,7,2,0,0,'Second','Synthetic',1.25,'https://vimeo.com/900102')");});
+test.beforeEach(async()=>{uploadCount=0;await actual.query('DELETE FROM video_progress');providerState='READY';providerMode={};providerAdapter.assets.clear();blockReady=false;releaseReady=null;failAudit=false;queries=[];providerReads=0;await actual.query('DELETE FROM user_roles WHERE user_id=7');await actual.query('INSERT INTO user_roles VALUES(7,4)');await actual.query('DELETE FROM course_workflow_uploads');await actual.query('DELETE FROM admin_activity_log');await actual.query('DELETE FROM course_visibility');await actual.query('DELETE FROM videos');await actual.query('DELETE FROM subject_purchases');await actual.query("UPDATE course_workflows SET state='DRAFT',revision=0,legacy_published=0,feedback=NULL,edit_draft=NULL");await actual.query('UPDATE scholar_subjects SET approved=1');await actual.query('UPDATE scholar_profile SET approved=1');await actual.query("INSERT INTO videos(id,subject_id,scholar_user_id,sequence_index,approved,is_free,title,description,price,video_url) VALUES(101,10,7,1,0,1,'First','Synthetic',0,'https://vimeo.com/900101'),(102,10,7,2,0,0,'Second','Synthetic',1.25,'https://vimeo.com/900102')");});
 test('new empty course is Draft; staff see Draft uploads before submission without publication',async()=>{assert.equal((await state()).state,'DRAFT');for(const id of [3,4]){const r=await http('/operations/course-workflows',id);assert.equal(r.status,200);assert.equal(r.body.rows[0].state,'DRAFT');assert.equal(r.body.rows[0].lesson_count,2);assert.equal((await http('/operations/course-workflows/1',id)).body.videos.length,2);}assert.equal((await http('/videos/101',1)).status,404);});
 
 const visibility=(id,hidden,revision=0)=>http('/operations/course-workflows/1/visibility',id,'POST',{hidden,revision});
@@ -241,3 +245,81 @@ test('Task 7 hidden purchased library resolves through real selected-course load
  assert.equal((await http('/videos/courses/10/7',8)).status,404);assert.equal((await http('/videos/102',8)).status,404);assert.deepEqual((await actual.query('SELECT * FROM subject_purchases'))[0],before);assert.equal((await actual.query('SELECT hidden FROM course_visibility WHERE offering_id=1'))[0][0].hidden,1);
  await actual.query('UPDATE subject_purchases SET access_expires_at=DATE_SUB(NOW(),INTERVAL 1 DAY) WHERE id=1');assert.equal((await http('/videos/courses/10/7',1)).status,404);assert.equal((await http('/videos/101',1)).status,404);
 });
+
+
+test('only current SuperAdmin opens editing on a published offering; public version stays intact',async()=>{
+ await submit();await publish();const before=(await actual.query('SELECT * FROM videos ORDER BY id'))[0];
+ for(const id of [1,3,7,8])assert.equal((await http('/operations/course-workflows/1/reopen',id,'POST',{reason:'Correct published lessons'})).status,403);
+ assert.equal((await http('/operations/course-workflows/1/reopen',4,'POST',{reason:'Correct published lessons'})).status,200);
+ assert.equal((await state()).state,'PUBLISHED');assert.equal((await draftContent()).workflow.state,'CHANGES_REQUESTED');assert.equal((await draftContent()).workflow.isEditDraft,true);
+ assert.deepEqual((await actual.query('SELECT * FROM videos ORDER BY id'))[0],before);
+ assert.equal((await http('/videos/101',1)).status,200);assert.equal((await http('/videos/102',1)).status,403);
+ assert.equal((await http('/operations/course-workflows?state=CHANGES_REQUESTED',3)).body.rows.length,1);
+ assert.equal((await http('/operations/course-workflows/1',3)).body.workflow.isEditDraft,true);
+});
+
+test('private metadata and ordering never alter public lessons before approval; exact purchases persist',async()=>{
+ await openEditing();await actual.query('INSERT INTO subject_purchases(id,buyer_user_id,subject_id,scholar_id,created_at,access_expires_at,is_access_active) VALUES(1,1,10,7,NOW(),DATE_ADD(NOW(),INTERVAL 5 MONTH),1)');
+ const purchase=(await actual.query('SELECT * FROM subject_purchases'))[0];
+ assert.equal((await http('/videos/my/101?offeringId=1',7,'PATCH',{title:'Private corrected title',description:'Private description'})).status,200);
+ assert.equal((await http('/videos/scholar/courses/10/order',7,'PUT',{videoIds:[102,101]})).status,200);
+ const learner=(await http('/videos/courses/10/7',1)).body;assert.equal(learner.videos[0].title,'First');assert.equal(learner.videos[0].id,101);assert.equal(learner.hasPurchased,true);
+ assert.equal((await draftContent()).videos[1].title,'Private corrected title');
+ await submit();assert.equal((await draftContent()).editable,false);assert.equal((await http('/videos/my/101?offeringId=1',7,'PATCH',{title:'Bypass',description:''})).status,409);
+ await publish();assert.equal((await state()).edit_draft,null);assert.equal((await draftContent()).editable,false);
+ const published=(await http('/videos/courses/10/7',1)).body;assert.equal(published.videos[0].id,102);assert.equal(published.videos[1].title,'Private corrected title');
+ assert.deepEqual((await actual.query('SELECT * FROM subject_purchases'))[0],purchase);
+});
+
+test('replacement uses existing secure upload and retains the original lesson ID until atomic approval',async()=>{
+ await openEditing();const original=(await actual.query('SELECT * FROM videos WHERE id=101'))[0][0];
+ assert.equal((await draftUpload(101)).status,201);const draft=await draftContent();assert.equal(draft.videos.length,2);assert.equal(draft.videos[0].id,101);
+ assert.deepEqual((await actual.query('SELECT * FROM videos WHERE id=101'))[0][0],original);
+ assert.equal((await http('/videos/offerings/1/draft-lessons/101/readiness',1)).status,403);
+ assert.equal((await http('/videos/offerings/1/draft-lessons/101/readiness',8)).status,403);
+ assert.equal((await http('/videos/offerings/1/draft-lessons/101/readiness',7)).status,200);
+ assert.equal((await http('/videos/offerings/1/draft-lessons/101/readiness',3)).status,200);
+ await submit();await publish();const after=(await actual.query('SELECT * FROM videos WHERE id=101'))[0][0];assert.equal(after.id,original.id);assert.equal(after.video_url,'https://vimeo.com/900999');assert.equal(after.created_at.getTime(),original.created_at.getTime());
+ assert.equal((await http('/videos/offerings/1/draft-lessons/101/readiness',7)).status,404);
+});
+
+test('two missing lessons can be added and inserted at arbitrary positions in a twelve-lesson course',async()=>{
+ for(let id=103;id<=110;id++)await actual.query("INSERT INTO videos(id,subject_id,scholar_user_id,sequence_index,approved,is_free,title,description,price,video_url) VALUES(?,10,7,?,0,0,'Existing lesson','',0,?)",[id,id-100,'https://vimeo.com/'+(900000+id)]);
+ await submit();await service.transition(actor(3),1,'publish',{confirmation:'PUBLISH COURSE 1',count:10});await service.transition(actor(4),1,'reopen',{reason:'Insert the two missing lessons in sequence'});
+ assert.equal((await draftUpload()).status,201);assert.equal((await draftUpload()).status,201);
+ let d=await draftContent();assert.equal(d.videos.length,12);const ids=d.videos.map(v=>v.id),order=[ids[10],...ids.slice(0,4),ids[11],...ids.slice(4,10)];
+ assert.equal((await http('/videos/scholar/courses/10/order',7,'PUT',{videoIds:order})).status,200);
+ assert.equal((await draftUpload()).status,409);assert.equal((await draftUpload(101)).status,201,'replacement still works when all twelve slots are occupied');
+ assert.equal((await actual.query('SELECT COUNT(*) n FROM videos WHERE retired_at IS NULL'))[0][0].n,10);
+ await submit();await service.transition(actor(3),1,'publish',{confirmation:'PUBLISH COURSE 1',count:12});
+ const rows=(await actual.query('SELECT * FROM videos WHERE retired_at IS NULL ORDER BY sequence_index'))[0];assert.equal(rows.length,12);assert.deepEqual(rows.map(v=>v.sequence_index),Array.from({length:12},(_,i)=>i+1));assert.equal(rows[1].id,101);
+});
+
+test('removal retains progress/history and published access until approval, then excludes retired lesson',async()=>{
+ await openEditing();await actual.query('INSERT INTO video_progress(user_id,video_id,progress_seconds,watched) VALUES(1,102,45,1)');const progress=(await actual.query('SELECT * FROM video_progress'))[0];
+ assert.equal((await http('/videos/draft/102?offeringId=1',7,'DELETE')).status,200);assert.equal((await actual.query('SELECT approved FROM videos WHERE id=102'))[0][0].approved,1);
+ await submit();await service.transition(actor(3),1,'publish',{confirmation:'PUBLISH COURSE 1',count:1});
+ const [[old]]=await actual.query('SELECT * FROM videos WHERE id=102');assert(old.retired_at);assert.equal(old.approved,0);assert.deepEqual((await actual.query('SELECT * FROM video_progress'))[0],progress);
+ assert.equal((await http('/videos/102',1)).status,404);assert.equal((await http('/videos/courses/10/7',1)).body.videos.length,1);assert.equal((await draftContent()).videos.length,1);
+});
+
+test('draft ownership, duplicate order, missing lesson, review lock and upload reservation fail closed',async()=>{
+ await openEditing();assert.equal((await http('/videos/my/101?offeringId=1',8,'PATCH',{title:'Attack',description:''})).status,403);
+ assert.equal((await http('/videos/draft/101?offeringId=1',8,'DELETE')).status,403);
+ assert.equal((await http('/videos/scholar/courses/10/order',7,'PUT',{videoIds:[101,101]})).status,409);
+ assert.equal((await draftUpload(999999)).status,404);
+ await require('../src/utils/courseContent').withCourseLock(pool,7,10,db=>service.reserve(db,7,10,100,101));
+ assert.equal((await http('/videos/my/101?offeringId=1',7,'PATCH',{title:'During upload',description:''})).status,409);await deny(submit(),409);
+});
+
+test('failed draft publication rolls back all lesson changes and keeps the approved public version',async()=>{
+ await openEditing();await http('/videos/my/101?offeringId=1',7,'PATCH',{title:'Private correction',description:''});await submit();failAudit=true;
+ await assert.rejects(publish());assert.equal((await actual.query('SELECT title FROM videos WHERE id=101'))[0][0].title,'First');assert.equal((await draftContent()).workflow.state,'SUBMITTED_FOR_REVIEW');assert.equal((await http('/videos/101',1)).status,200);
+});
+
+test('draft processing and stale publication retain protections and use the existing request-changes cycle',async()=>{
+ await openEditing();providerState='PROCESSING';await deny(submit(),409);assert.equal((await draftContent()).editable,true);providerState='READY';await submit();
+ await service.transition(actor(3),1,'request-changes',{reason:'Please clarify the corrected lesson before publication'});assert.equal((await draftContent()).editable,true);assert.equal((await state()).state,'PUBLISHED');
+ await submit();await publish();assert.equal((await draftContent()).workflow.isEditDraft,undefined);assert.equal((await http('/videos?subjectId=10',7,'POST',{})).status,409);
+});
+

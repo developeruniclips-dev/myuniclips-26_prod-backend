@@ -45,7 +45,7 @@ const uploadVideo = async (req, res) => {
       try{
        const [[country]]=await db.query('SELECT c.code FROM subjects s JOIN universities u ON u.id=s.university_id JOIN countries c ON c.id=u.country_id WHERE s.id=?',[subjectId]);
        await require('../legal/admission').createAdmission().reserveUpload(db,{userId:scholarId,operationId:req.body.operationId,acceptance:req.body.legalAcceptance,market:country?.code,target:String(subjectId)});
-       reservation=await courseWorkflow.reserve(db,scholarId,subjectId,req.file.size);await db.commit();return reservation.sequence;}
+       reservation=await courseWorkflow.reserve(db,scholarId,subjectId,req.file.size,req.query.replaceVideoId);await db.commit();return reservation.sequence;}
       catch(error){await db.rollback();throw error;}
     });
     // The advisory lock and its connection have been released before provider I/O.
@@ -62,12 +62,13 @@ const uploadVideo = async (req, res) => {
     const verified=await privacy.configureNew(videoUrl);
     if(verified.policyVerified!==true)throw new Error('Video security verification unavailable');
     await withCourseLock(pool, scholarId, subjectId, async db => {
-      await workflow.editable(db, scholarId, subjectId);
+      const editContext=await workflow.editable(db, scholarId, subjectId);
       const videos = await courseVideos(db, scholarId, subjectId);
-      validateUpload(videos, req.file.size);
+      require('../services/courseEditing').uploadPlan(editContext.state,videos,req.file.size,reservation.replaceId);
       const currentSequence = Math.max(0, ...videos.map(v => Number(v.sequence_index))) + 1;
       await db.beginTransaction();try{
-      await db.query(`INSERT INTO videos (scholar_user_id, subject_id, title, description, video_url, price, is_free, sequence_index)
+      const draftSaved=await require('../services/courseEditing').recordUpload(db,{...editContext,scholarId,subjectId,title,description,videoUrl,replaceId:reservation.replaceId});
+      if(!draftSaved)await db.query(`INSERT INTO videos (scholar_user_id, subject_id, title, description, video_url, price, is_free, sequence_index)
         VALUES (?, ?, ?, ?, ?, 0, 1, ?)`, [scholarId, subjectId, title, description, videoUrl, currentSequence]);
       await db.query("UPDATE legal_operations SET state='completed',associated_id=?,completed_at=UTC_TIMESTAMP(3) WHERE operation_id=? AND user_id=? AND state='admitted'",[videoUrl,req.body.operationId,scholarId]);
       await require('../legal/confirmations').acceptance(db,scholarId,'upload',req.body.operationId);
@@ -233,6 +234,7 @@ const deleteVideoByScholar = async (req, res) => {
       return res.status(404).json({ message: "Video not found" });
     }
 
+    if(rows[0].retired_at)fail(404,'Video not found');
     if (rows[0].scholar_user_id !== scholarId) {
       return res.status(403).json({ message: "You can only delete your own videos" });
     }

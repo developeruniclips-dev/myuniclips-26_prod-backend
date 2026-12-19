@@ -8,6 +8,17 @@ const eligible=async sc=>(await db.snapshot(sc)).paystack_ng_offerings;
 const submitPublish=async(w,sc)=>{await w.submit(sc);return w.publish(sc);};
 const rejectHistory=p=>a.rejects(p,{code:'PAYSTACK_ELIGIBILITY_HISTORY_REVIEW_REQUIRED'});
 
+test('published correction preserves purchases, allocations and commercial eligibility before and after revision approval',async()=>{
+ const sc=await db.scope(),w=await db.composition();await submitPublish(w,sc);await w.buy(sc,14);const before=await db.snapshot(sc);
+ await w.workflow.transition({id:4},sc.offeringId,'reopen',{reason:'Correct one published lesson without changing financial records'});
+ const row=await require('../src/services/courseWorkflow').workflow(db.pool,sc.offeringId),editing=require('../src/services/courseEditing'),draft=editing.draft(row);
+ draft.lessons.pop();draft.lessons[0].title='Reviewed correction';await editing.save(db.pool,sc.offeringId,draft);
+ a.equal((await w.ctrl.runtime().quote(sc.subjectId,sc.scholarId,15)).checkoutEnabled,true);
+ await w.submit(sc);await w.publish(sc,3,{count:1});a.deepEqual(await db.snapshot(sc),before);
+ a.equal((await w.ctrl.runtime().quote(sc.subjectId,sc.scholarId,15)).checkoutEnabled,true);
+ await w.buy(sc,15);const after=await db.snapshot(sc);a.equal(after.subject_purchases.length,2);a.equal(after.paystack_ng_allocations.length,2);
+});
+
 test('normal Scholar/course approval and complete publication automatically provision commercial eligibility without bank setup',async()=>{
  const sc=await db.scope({scholarId:51,approved:0}),w=await db.composition();
  await db.pool.query('UPDATE scholar_profile SET approved=0 WHERE user_id=51');await db.pool.query('DELETE FROM user_roles WHERE user_id=51');
