@@ -12,6 +12,8 @@ let reconciliationRelease;
 let server,base,received=0,holdResponse,holdRelease,mode='success',oldReference='uploads/profile-images/existing.png',heldConnections=0,providerCalls=0;
 const logs=[], state={approved:true,owner:7,currentRole:true,full:false,duplicate:false,dbFailure:false,providerFailure:false,persistenceFailure:false};
 const db={async beginTransaction(){},async commit(){if(state.commitFailure)throw Error('SECRET_DB_ERROR');},async rollback(){},release(){heldConnections--;},async query(sql,args){
+ if(typeof sql==='object')sql=sql.sql;
+ if(sql.startsWith('SELECT EXISTS(SELECT 1 FROM academic_catalogue_programmes'))return [[{available:1}]];
  if(sql.startsWith("UPDATE course_workflow_uploads SET state='RECONCILIATION_REQUIRED'")&&state.reconcileDelay){await new Promise(r=>reconciliationRelease=r);return [{affectedRows:1}];}
  if(sql.startsWith('INSERT IGNORE INTO course_workflows'))return [{}];
  if(sql.startsWith('SELECT * FROM course_workflows'))return [[{offering_id:1,state:'DRAFT',revision:0}]];

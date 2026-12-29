@@ -105,7 +105,10 @@ function createData(pool) {
             (SELECT COUNT(*) FROM scholar_subjects a JOIN subjects s ON s.id=a.subject_id WHERE s.university_id=uni.id AND a.approved=0) +
             (SELECT COUNT(*) FROM videos v JOIN subjects s ON s.id=v.subject_id WHERE s.university_id=uni.id AND v.approved=0) AS pendingItems,
             (SELECT COUNT(*) FROM subjects s WHERE s.university_id=uni.id) AS courseEntries,
-            (SELECT COUNT(DISTINCT s.degree_programmes) FROM subjects s WHERE s.university_id=uni.id) AS programmes
+            ((SELECT COUNT(*) FROM academic_catalogue_programmes ap WHERE ap.university_id=uni.id) +
+             (SELECT COUNT(DISTINCT s.degree_programmes) FROM subjects s WHERE s.university_id=uni.id
+              AND s.degree_programmes IS NOT NULL AND s.degree_programmes!=''
+              AND NOT EXISTS(SELECT 1 FROM academic_catalogue_programmes ap WHERE ap.university_id=s.university_id AND ap.name=s.degree_programmes))) AS programmes
             FROM universities uni JOIN countries c ON c.id=uni.country_id ORDER BY c.name,uni.name`);
         const support=await optional({query:(sql,args)=>readBounded(pool,sql,args)},`SELECT u.university_id,COUNT(*) AS count FROM support_cases c JOIN users u ON u.id=c.user_id WHERE c.status!='RESOLVED' GROUP BY u.university_id`);
         for(const row of rows)row.openSupport=support?Number(support.find(s=>Number(s.university_id)===Number(row.id))?.count||0):null;

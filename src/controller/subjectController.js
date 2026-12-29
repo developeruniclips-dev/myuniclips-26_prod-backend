@@ -3,9 +3,15 @@ const { SubjectModel } = require('../models/subject');
 //get all subjects
 const getAllSubjects = async(req, res) => {
     try {
+        if(req.query.limit!==undefined){
+            const {pool}=require('../config/db');
+            return res.json(await require('../services/academicCatalogue/queries').subjectPage(pool,req.query));
+        }
         const [rows] = await SubjectModel.findAll();
         res.status(201).json(rows);
     } catch (error) {
+        if(error.code==='READ_RESULTS_UNAVAILABLE')return res.status(409).json({message:'Load the catalogue in pages using limit and before, or select a university and programme.',code:'CATALOGUE_PAGINATION_REQUIRED'});
+        if(error.status===400)return res.status(400).json({message:error.message});
         require('../utils/safeLogging').logError("Error fetching subjects:", error);
         res.status(500).json({message: "Internal server error" });
     }
@@ -49,13 +55,7 @@ const createSubject = async(req, res) => {
 const getAllPrograms = async (req, res) => {
     try {
         const { pool } = require('../config/db');
-        const [rows] = await pool.query(`
-            SELECT DISTINCT degree_programmes as program, COUNT(*) as subject_count 
-            FROM subjects 
-            WHERE degree_programmes IS NOT NULL AND degree_programmes != ''
-            GROUP BY degree_programmes 
-            ORDER BY degree_programmes
-        `);
+        const [rows] = await require('../services/academicCatalogue/queries').programmesWithCounts(pool);
         res.json(rows);
     } catch (error) {
         require('../utils/safeLogging').logError("Error fetching programs:", error);
@@ -68,13 +68,16 @@ const getSubjectsByProgram = async (req, res) => {
     try {
         const { program } = req.params;
         const { pool } = require('../config/db');
-        const [rows] = await pool.query(
+        if(req.query.limit!==undefined)return res.json(await require('../services/academicCatalogue/queries').subjectPage(pool,{...req.query,programme:program}));
+        const [rows] = await require('../utils/readCapacity').readBounded(pool,
             'SELECT * FROM subjects WHERE degree_programmes = ? ORDER BY name',
             [program]
         );
         res.json(rows);
     } catch (error) {
         require('../utils/safeLogging').logError("Error fetching subjects by program:", error);
+        if(error.code==='READ_RESULTS_UNAVAILABLE')return res.status(409).json({message:'Load the programme catalogue in pages using limit and before.',code:'CATALOGUE_PAGINATION_REQUIRED'});
+        if(error.status===400)return res.status(400).json({message:error.message});
         res.status(500).json({ message: "Server error fetching subjects" });
     }
 };

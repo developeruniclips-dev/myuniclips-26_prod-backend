@@ -9,17 +9,14 @@ async function learnerPreferences(body, pool) {
   if (body.universityId !== undefined || body.degreeProgramme !== undefined) {
     const universityId = body.universityId === '' || body.universityId === null ? null : Number(body.universityId);
     const programme = body.degreeProgramme || '';
-    if (typeof programme !== 'string' || programme.length > 255) invalid('Choose a valid degree programme.');
+    if (typeof programme !== 'string' || [...programme].length > 500) invalid('Choose a valid degree programme.');
     if (universityId !== null) {
       if (!Number.isSafeInteger(universityId) || universityId <= 0) invalid('Choose a valid university.');
       const [universities] = await pool.query('SELECT id FROM universities WHERE id = ?', [universityId]);
       if (!universities.length) invalid('Choose a university from the list.');
       if (programme) {
-        const [subjects] = await pool.query(
-          'SELECT id FROM subjects WHERE university_id = ? AND degree_programmes = ? LIMIT 1',
-          [universityId, programme]
-        );
-        if (!subjects.length) invalid('Choose a programme offered at your university.');
+        const exists = await require('../services/academicCatalogue/queries').programmeExists(pool,universityId,programme);
+        if (!exists) invalid('Choose a programme offered at your university.');
       }
     } else if (programme) invalid('Choose a university first.');
     fields.university_id = universityId;

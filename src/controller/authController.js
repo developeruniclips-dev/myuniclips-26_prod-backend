@@ -58,7 +58,7 @@ const becomeScholar = async (req, res) => {
             selected = await resolveUniversity(db, req.body.university || '');
         }
         if (!selected) return res.status(400).json({ message: 'Choose a valid university and country' });
-        const [[programme]] = await db.query('SELECT id FROM subjects WHERE university_id = ? AND degree_programmes = ? LIMIT 1', [selected.id, degree || '']);
+        const programme = await require('../services/academicCatalogue/queries').programmeExists(db,selected.id,degree||'');
         if (!programme) return res.status(400).json({ message: 'Choose a programme at your selected university' });
         const university = universityLabel(selected);
 
