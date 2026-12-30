@@ -131,6 +131,7 @@ function createData(pool) {
             `FROM admin_activity_log a LEFT JOIN users u ON u.id=a.user_id${where.length?' WHERE '+where.join(' AND '):''}`,args,query,'a.id DESC');
     }
     async function finance(query) {
+        const finnish=query.country==='FI';
         if(query.view==='ng-held'){
             const ready=await optionalRead('SELECT order_id FROM paystack_ng_allocations LIMIT 0');
             if(!ready)return {available:false,rows:[],total:0,message:'Nigerian allocations are not enabled.'};
@@ -138,17 +139,17 @@ function createData(pool) {
             const positions=await require('../nigeriaPayouts/reporting').positions(pool,result.rows.map(r=>({...r,verificationState:'verified',scholarMinor:Number(r.scholar_minor)})));
             return {available:true,...result,rows:result.rows.map((r,i)=>({...r,payout_state:positions[i].payoutState,held_minor:positions[i].heldMinor,available_minor:positions[i].availableMinor,reserved_minor:positions[i].reservedMinor,paid_minor:positions[i].paidMinor,canReleaseStripe:false})),automaticPayoutsEnabled:false};
         }
-        if(query.view==='legacy')return paginate(pool,"p.id,p.amount,p.currency,p.status,p.created_at,p.stripe_transfer_id,CONCAT(u.fname,' ',u.lname) AS scholar",'FROM scholar_payouts p LEFT JOIN users u ON u.id=p.scholar_user_id',[],query,'p.id DESC');
+        if(query.view==='legacy')return paginate(pool,"p.id,p.amount,p.currency,p.status,p.created_at,p.stripe_transfer_id,CONCAT(u.fname,' ',u.lname) AS scholar",'FROM scholar_payouts p LEFT JOIN users u ON u.id=p.scholar_user_id'+(finnish?" WHERE p.currency='EUR'":''),[],query,'p.id DESC');
         const ready=(await optionalRead('SELECT id FROM payment_orders LIMIT 0')) &&
             (await optionalRead('SELECT order_id FROM payment_allocations LIMIT 0')) &&
             (await optionalRead('SELECT order_id FROM payment_transfers LIMIT 0'));
         if(!ready)return{available:false,rows:[],total:0,message:'Payment Phase 2A is not migrated. Legacy transactions remain available; new allocations cannot be released here.'};
         if(query.view==='review')return {available:true,...await paginate(pool,'o.id,o.state,o.currency,o.amount_minor,o.refund_state,o.dispute_state,o.created_at,t.state AS transfer_state,t.error_code',
-            "FROM payment_orders o LEFT JOIN payment_transfers t ON t.order_id=o.id WHERE o.state='review_required' OR o.refund_state!='none' OR o.dispute_state!='none' OR t.state IN ('failed','uncertain')",[],query,'o.created_at DESC')};
+            "FROM payment_orders o LEFT JOIN payment_transfers t ON t.order_id=o.id WHERE (o.state='review_required' OR o.refund_state!='none' OR o.dispute_state!='none' OR t.state IN ('failed','uncertain'))"+(finnish?" AND o.provider='stripe' AND o.currency='EUR'":''),[],query,'o.created_at DESC')};
         return{available:true,...await paginate(pool,`a.order_id AS id,a.scholar_id,a.currency,a.gross_minor,a.scholar_minor,a.platform_minor,a.sale_ordinal,a.scholar_rate,
             o.provider,(o.provider='stripe' AND o.currency='EUR') AS canReleaseStripe,
             t.state AS transfer_state,t.transfer_id,o.refund_state,o.dispute_state,s.name AS course,CONCAT(u.fname,' ',u.lname) AS scholar`,
-            'FROM payment_allocations a JOIN payment_orders o ON o.id=a.order_id JOIN payment_transfers t ON t.order_id=a.order_id LEFT JOIN subjects s ON s.id=a.subject_id LEFT JOIN users u ON u.id=a.scholar_id',[],query,'a.created_at DESC')};
+            'FROM payment_allocations a JOIN payment_orders o ON o.id=a.order_id JOIN payment_transfers t ON t.order_id=a.order_id LEFT JOIN subjects s ON s.id=a.subject_id LEFT JOIN users u ON u.id=a.scholar_id'+(finnish?" WHERE o.provider='stripe' AND o.currency='EUR'":''),[],query,'a.created_at DESC')};
     }
     return{overview,people,person,queue,transactions,universities,catalogue,auditLog,finance};
 }
