@@ -38,8 +38,8 @@ async function database(){
    await H.createAuditImporter({pool,publicKey:keys.publicKey,verifyProvenance:async()=>true})({payload,signature:crypto.sign(null,Buffer.from(payload),keys.privateKey).toString('base64')});}
   return facts;
  }
- async function composition({off=false,controlsOff=false}={}){
-  const meta=await require('../../src/services/paystackNigeria/liveReadiness').metadata(pool),f=F.inputs({meta,envPatch:{...(off?{PAYSTACK_NG_COMMERCIAL_ENABLED:'disabled'}:{}),...(controlsOff?{PAYSTACK_NG_LIVE_CHECKOUT:'disabled',PAYSTACK_NG_VERIFICATION:'disabled',PAYSTACK_NG_WEBHOOKS:'disabled'}:{})}});
+ async function composition({off=false,controlsOff=false,merchantAccount='100043'}={}){
+  const meta=await require('../../src/services/paystackNigeria/liveReadiness').metadata(pool),f=F.inputs({meta,patch:{merchantAccount},envPatch:{...(off?{PAYSTACK_NG_COMMERCIAL_ENABLED:'disabled'}:{}),...(controlsOff?{PAYSTACK_NG_LIVE_CHECKOUT:'disabled',PAYSTACK_NG_VERIFICATION:'disabled',PAYSTACK_NG_WEBHOOKS:'disabled'}:{})}});
   await pool.query('INSERT INTO paystack_ng_commercial_controls(id,release_digest,enabled) VALUES(1,?,?) ON DUPLICATE KEY UPDATE release_digest=VALUES(release_digest),enabled=VALUES(enabled),revision=revision+1',[require('../../src/services/paystackNigeria/transportConfig').digest(JSON.stringify(f.authorization)),off?0:1]);
   const calls=[],records=new Map(),fault={match:null,after:false,commitLost:false,pause:null};let connectionsChecked=0,releaseReady,waitReady=false;
   const queryText=sql=>typeof sql==='string'?sql:sql.sql;
@@ -57,7 +57,7 @@ async function database(){
     const o=await s.readOrder(r.id);records.set(o.reference,{o,email:body.email,id:String(9007199254740993n+BigInt(++providerSequence))});
     return {data:{status:true,data:{reference:o.reference,authorization_url:'https://checkout.paystack.com/fixture',access_code:'synthetic'}},digest:'a'.repeat(64)};
    }
-   const r=records.get(decodeURIComponent(url.slice(url.lastIndexOf('/')+1)));a(r);return {data:response(r.o,r.email,{domain:'live',integration:100043,id:r.id}),digest:'b'.repeat(64)};
+   const r=records.get(decodeURIComponent(url.slice(url.lastIndexOf('/')+1)));a(r);return {data:response(r.o,r.email,{domain:'live',integration:Number(merchantAccount),id:r.id}),digest:'b'.repeat(64)};
   };
   const make=async()=>{const ctrl=R.createControl({env:f.env,pool,sourceDigest:()=>f.identity.source,
    wrapPool:()=>({query:pool.query.bind(pool),getConnection:pool.getConnection.bind(pool),async assertConnection(c){const [[r]]=await c.query('SELECT DATABASE() AS db');a(/^uniclips_redelivery_test_[a-f0-9]{12}$/.test(r.db));connectionsChecked++;}}),

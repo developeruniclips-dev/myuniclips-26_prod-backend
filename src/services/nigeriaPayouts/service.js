@@ -47,11 +47,11 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
    if(a.merchant_account!==context.merchant||a.environment!==context.environment||a.entity!==context.entity||a.currency!=='NGN'||p?.verificationState!=='verified'||p.provider!=='paystack'||Number(p.scholarMinor)!==S.minor(a.scholar_minor)) {review=true;continue;}
    const earned=S.minor(a.scholar_minor),r=released.get(a.order_id)||0,c=consumed.get(a.order_id)||0;
    if(r>earned||c>r)S.fail('LEDGER_CONFLICT');
-   // Owner explicitly excludes the completed recovery's original allocation from Task 3 release/acceptance.
-   const recoveryProtected=a.order_id==='e3953de6-9b40-4dee-a61f-c8292682f016'||Number(a.purchase_id)===2&&Number(a.subject_id)===3841&&Number(a.scholar_id)===50;
+   // The reconciled original allocation remains manual-release only.
+   const recovery=require('./recoveryReconciliation').status(a,p.recoveryReconciled),recoveryProtected=recovery.protected;
    const financialHold=finance.holds.has(a.order_id)||recoveryProtected||!!p.adjustments?.length||alerts.some(e=>!e.order_id||e.order_id===a.order_id);
    const position=require('../nigeriaFinance/effects').balance({earned,released:r,paid:paid.get(a.order_id)||0,reserved:reserved.get(a.order_id)||0,refunded:finance.shares.get(a.order_id)?.scholarMinor||0,hold:financialHold});
-   const row={orderId:a.order_id,purchaseId:a.purchase_id,earnedMinor:earned,releasedMinor:r,availableMinor:position.availableMinor,cancelledMinor:position.cancelledMinor,paidMinor:paid.get(a.order_id)||0,reservedMinor:reserved.get(a.order_id)||0,paidAt:p.created_at,financialHold};
+   const row={orderId:a.order_id,purchaseId:a.purchase_id,earnedMinor:earned,releasedMinor:r,availableMinor:position.availableMinor,cancelledMinor:position.cancelledMinor,paidMinor:paid.get(a.order_id)||0,reservedMinor:reserved.get(a.order_id)||0,paidAt:p.created_at,financialHold,manualRecoveryReleaseRequired:recovery.manualReleaseRequired&&r<earned};
    balances.push(row);total+=earned;held+=position.heldMinor;cancelledMinor+=position.cancelledMinor;platformPostPayoutRefundScholarMinor+=position.platformRefundLossMinor;available+=row.availableMinor;paidMinor+=row.paidMinor;reservedMinor+=row.reservedMinor;financialHeldMinor+=financialHold?earned-c:0;
    if(p.adjustments?.some(x=>x.kind==='refund'&&['processed','completed','success'].includes(x.state)))platformPostPayoutRefundScholarMinor+=row.paidMinor;
   }
@@ -85,7 +85,7 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
  async function admitted(db,claims,action,input,token,id){
   const a=await S.actor(db,claims,['SuperAdmin']);if(a.id===Number(id))S.fail('SELF_AUTHORIZATION',403);
   await proof(db,a,action,input,token);if(!policy)S.fail('POLICY_UNAPPROVED',503);await assertExecution(db);await recordPolicy(db);
-  if(policy.frequency==='twice-monthly'){const C=require('./calendar'),today=C.lagosDate(now());if(C.calendar(policy.calendar).workingDate(today)!==today)S.fail('NOT_A_WORKING_DAY');}
+  if(policy.frequency==='twice-monthly'){require('./calendar').assertExecutionDay(now(),policy);}
   const p=await account(db,id);if(p.security_hold)S.fail('SECURITY_HOLD');await S.scholar(db,id);return a;
  }
  async function release(claims,input,token){
@@ -99,7 +99,7 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
    if(policy.frequency==='twice-monthly'&&(require('./calendar').scheduledDate(row.paidAt,policy).eligibleDate>require('./calendar').lagosDate(now())||Number(amountMinor)!==row.earnedMinor-row.releasedMinor))S.fail('HOLD_PERIOD');
    if(clock()-new Date(row.paidAt).getTime()<policy.holdDays*86400000)S.fail('HOLD_PERIOD');
    await db.query('INSERT INTO ng_payout_releases(id,order_id,scholar_id,amount_minor,policy_digest,actor_id,note,created_at) VALUES(?,?,?,?,?,?,?,?)',[releaseId,orderId,allocation.scholar_id,amountMinor,policy.digest,a.id,input.note,now()]);
-   await event(db,{scholar_id:allocation.scholar_id},a.id,'earnings_released',{releaseId,orderId,amountMinor,policyDigest:policy.digest});return {released:true};
+   await event(db,{scholar_id:allocation.scholar_id},a.id,'earnings_released',{releaseId,orderId,amountMinor,policyDigest:policy.digest,...(row.manualRecoveryReleaseRequired?{recoveryReconciliation:require('./recoveryReconciliation').evidence}:{})});return {released:true};
   });
  }
  async function propose(claims,input){
@@ -153,9 +153,10 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
    const snapshot=typeof p.policy_snapshot==='string'?JSON.parse(p.policy_snapshot):p.policy_snapshot;
    if(!snapshot||snapshot.digest!==p.policy_digest||p.state!==(otp===undefined?'reserved':'otp')||otp===undefined&&p.attempted_at)S.fail('NO_BLIND_RETRY');
    await require('../../legal/finalSettlement').recheck(db,p,snapshot);
-   if(snapshot.frequency==='twice-monthly'){
-    const C=require('./calendar'),today=C.lagosDate(now());if(C.calendar(snapshot.calendar).workingDate(today)!==today)S.fail('NON_WORKING_DAY');
-    if(require('./fees').budget(Number(p.amount_minor),snapshot,now())>Number(p.fee_budget_minor))S.fail('FEE_SCHEDULE_REVIEW_REQUIRED');
+   if(snapshot.frequency==='twice-monthly'||policy.frequency==='twice-monthly'){
+    if(snapshot.frequency==='twice-monthly'&&!require('./calendar').fixedActive(policy,now()))require('./calendar').assertExecutionDay(now(),snapshot);
+    const currentFee=require('./fees').budget(Number(p.amount_minor),policy,now()),requiredFee=require('./calendar').fixedActive(policy,now())?currentFee:Math.max(currentFee,require('./fees').budget(Number(p.amount_minor),snapshot,now()));
+    if(requiredFee>Number(p.fee_budget_minor))S.fail('FEE_SCHEDULE_REVIEW_REQUIRED');
    }
    const d=await destination(db,p.scholar_id);if(d.id!==p.destination_id||d.revision!==p.destination_revision)S.fail('DESTINATION_CHANGED');
    const ledger=await safeCensus(db,p.scholar_id),[items]=await db.query('SELECT order_id,amount_minor FROM ng_payout_items WHERE payout_id=?',[p.id]);
@@ -223,14 +224,14 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
   if(policy?.frequency==='twice-monthly'){
    const C=require('./calendar');
    try{nextScheduledDate=C.cycleDate(now(),policy,{next:true});}catch(e){calendarReason=e.code;}
-   try{const today=C.lagosDate(now());if(C.calendar(policy.calendar).workingDate(today)!==today)currentCalendarReason='NG_PAYOUT_NOT_A_WORKING_DAY';}catch(e){currentCalendarReason=e.code;}
+   try{C.assertExecutionDay(now(),policy);}catch(e){currentCalendarReason=e.code;}
   }
   if(policy)try{require('./fees').budget(Math.max(c.availableMinor,1),policy,now());}catch(e){feeReason=e.code;}
   const observedAt=now(),today=require('./calendar').lagosDate(observedAt);let overdueAvailableMinor=0,oldestAvailableScheduledDate=null;
   if(policy?.frequency==='twice-monthly')for(const row of c.allocations){if(!row.availableMinor)continue;try{const due=require('./calendar').scheduledDate(row.paidAt,policy).eligibleDate;if(due<today){overdueAvailableMinor+=row.availableMinor;if(!oldestAvailableScheduledDate||due<oldestAvailableScheduledDate)oldestAvailableScheduledDate=due;}}catch{/* Unknown dates are never described as verified overdue earnings. */}}
   let disbursementEnabled=true;try{await assertExecution(db);}catch{disbursementEnabled=false;}
   const proposalReason=!policy?'NG_PAYOUT_POLICY_UNAPPROVED':ac.security_hold?'NG_PAYOUT_SECURITY_HOLD':c.reviewRequired?'NG_PAYOUT_FINANCIAL_REVIEW_REQUIRED':!disbursementEnabled?'NG_PAYOUT_DISABLED':currentCalendarReason||feeReason||reason||(c.availableMinor===0?'NG_PAYOUT_NO_AVAILABLE_EARNINGS':c.availableMinor<require('./providerLimits').minimumMinor?'NG_PAYOUT_PROVIDER_MINIMUM':null);
-  return {...c,forecast:require('./readOnlyForecast').forecast({census:c,policy,at:now(),securityHold:!!ac.security_hold,bankAvailable:!!bank,disbursementEnabled,schedulingReason:calendarReason||feeReason}),allocations:a.roles.includes('SuperAdmin')?c.allocations:undefined,minimumPayoutMinor:policy?.minimumMinor??null,nextScheduledDate,schedulingWarning:calendarReason,currentCalendarReason,feeReason,feesVerifiedThrough:policy?.feesVerifiedThrough??null,calendarCoverageThrough:policy?.calendar?.coverageThrough??null,policyApproved:!!policy,disbursementEnabled,securityHold:!!ac.security_hold,payoutsAutomatic:false,automaticInclusion:policy?.automaticInclusion===true,eligible:!proposalReason,reason:proposalReason,
+  return {...c,forecast:require('./readOnlyForecast').forecast({census:c,policy,at:now(),securityHold:!!ac.security_hold,bankAvailable:!!bank,disbursementEnabled,schedulingReason:calendarReason||feeReason}),allocations:a.roles.includes('SuperAdmin')?c.allocations:undefined,minimumPayoutMinor:policy?.minimumMinor??null,scheduleMode:require('./calendar').fixedActive(policy,now())?'fixed-calendar-days-v1':'working-days-v1',scheduleEffectiveFrom:policy?.scheduleEffectiveFrom??null,nextScheduledDate,schedulingWarning:calendarReason,currentCalendarReason,feeReason,feesVerifiedThrough:policy?.feesVerifiedThrough??null,calendarCoverageThrough:require('./calendar').fixedActive(policy,now())?null:policy?.calendar?.coverageThrough??null,policyApproved:!!policy,disbursementEnabled,securityHold:!!ac.security_hold,payoutsAutomatic:false,automaticInclusion:policy?.automaticInclusion===true,eligible:!proposalReason,reason:proposalReason,
    observedAt,today,overdueAvailableMinor,oldestAvailableScheduledDate,destination:bank?{bankName:bank.bank_name,accountLast4:bank.account_last4,accountNameMasked:bank.account_name_masked}:null,history:rows.slice(0,100).map(publicPayout),historyHasMore:rows.length>100,historyBefore:rows.length>100?rows[99].id:null,bankReceiptNote:'Provider-confirmed success is distinct from independently confirmed bank receipt.'};
  });}
  async function list(claims){return tx(async db=>{await S.actor(db,claims,['Admin','SuperAdmin']);const [r]=await db.query('SELECT * FROM ng_payouts ORDER BY created_at DESC,id DESC LIMIT 100');return {payouts:r.map(publicPayout),policyApproved:!!policy,maintenanceState};});}
@@ -252,7 +253,7 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
    try{await tx(async db=>{
     const ac=await account(db,sc.scholar_id);if(ac.security_hold)return;const owner=await one(db,'SELECT * FROM users WHERE id=?',[sc.scholar_id]);if(owner?.closed_at)return;await S.scholar(db,sc.scholar_id);await recordPolicy(db);
     const c=await safeCensus(db,sc.scholar_id);for(const row of c.allocations){
-     if(row.financialHold||row.releasedMinor===row.earnedMinor)continue;
+     if(row.financialHold||row.manualRecoveryReleaseRequired||row.releasedMinor===row.earnedMinor||now().getTime()<require('../../legal/financialPolicy').holdBoundary(row.paidAt,'NG'))continue;
      const due=C.scheduledDate(row.paidAt,policy);if(due.eligibleDate>today||due.eligibleDate>cycle)continue;
      const releaseId=deterministicId(['release',row.orderId,policy.digest]);
      await db.query('INSERT INTO ng_payout_releases(id,order_id,scholar_id,amount_minor,policy_digest,actor_id,note,created_at) VALUES(?,?,?,?,?,NULL,?,?)',[releaseId,row.orderId,sc.scholar_id,row.earnedMinor-row.releasedMinor,policy.digest,'Automatic maturity under '+policy.approvalReference,now()]);
@@ -263,6 +264,11 @@ function createService({pool:rawPool,provider,config,policy=null,assertExecution
     let d;try{d=await destination(db,sc.scholar_id);}catch{return;}
     await db.query('INSERT IGNORE INTO ng_payout_batches(id,cycle_date,policy_digest,calendar_digest,created_at) VALUES(?,?,?,?,?)',[batch,cycle,policy.digest,S.hash(policy.calendar),now()]);
     const existing=await one(db,'SELECT id FROM ng_payouts WHERE batch_id=? AND scholar_id=?',[batch,sc.scholar_id]);if(existing)return;
+    if(C.fixedPolicy(policy)){
+     const nominal=C.instructionCycle(cycle,policy),[priorCycles]=await db.query('SELECT scheduled_date,policy_snapshot FROM ng_payouts WHERE scholar_id=? AND batch_id IS NOT NULL AND scheduled_date BETWEEN ? AND ? LIMIT 1001',[sc.scholar_id,C.addDays(cycle,-32),C.addDays(cycle,32)]);
+     if(priorCycles.length>1000)S.fail('CENSUS_CAPACITY',503);
+     for(const prior of priorCycles){const snapshot=typeof prior.policy_snapshot==='string'?JSON.parse(prior.policy_snapshot):prior.policy_snapshot;if(C.instructionCycle(prior.scheduled_date instanceof Date?prior.scheduled_date.toISOString().slice(0,10):String(prior.scheduled_date).slice(0,10),snapshot)===nominal)return;}
+    }
     const id=deterministicId(['batch-scholar',batch,sc.scholar_id]);
     try{await insertProposal(db,{id,reference:'ucng_'+crypto.randomBytes(16).toString('hex'),scholarId:sc.scholar_id,d,amount:current.availableMinor,batch,scheduled:cycle});}catch(e){if(e.code==='NG_PAYOUT_FEE_SCHEDULE_REVIEW_REQUIRED')return;throw e;}
     await event(db,{id,scholar_id:sc.scholar_id},null,'scheduled_payout_proposed',{batch,scheduledDate:cycle,amountMinor:current.availableMinor,policyDigest:policy.digest});prepared++;

@@ -14,7 +14,7 @@ function forecast({census:c,policy,at,securityHold,bankAvailable,disbursementEna
  try{
   const date=C.cycleDate(at,policy,{next:true}),end=Date.parse(C.addDays(date,1)+'T00:00:00+01:00');let amount=0;
   for(const row of c.allocations){
-   if(row.financialHold)continue;
+   if(row.financialHold||row.manualRecoveryReleaseRequired)continue;
    if(C.scheduledDate(row.paidAt,policy).eligibleDate>date||F.holdBoundary(row.paidAt,'NG')>=end)continue;
    const n=row.earnedMinor-row.cancelledMinor-row.paidMinor-row.reservedMinor;
    if(!Number.isSafeInteger(n)||n<0)return unavailable('RECONCILIATION_REQUIRED');amount+=n;

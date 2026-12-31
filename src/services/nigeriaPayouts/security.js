@@ -24,6 +24,8 @@ function policy(raw){
  if(raw.frequency==='twice-monthly'){
   if(raw.timezone!=='Africa/Lagos'||raw.refundReserveBps!==0||raw.postPayoutRefundLoss!=='platform'||raw.automaticInclusion!==true||raw.automaticDisbursement!==false)fail('POLICY_UNAPPROVED',503);
   require('./calendar').calendar(raw.calendar);
+  if(raw.scheduleMode!==undefined&&(raw.scheduleMode!=='fixed-calendar-days-v1'||!require('./calendar').validDate(raw.scheduleEffectiveFrom)||raw.scheduleEffectiveFrom<=raw.calendar.coverageThrough||raw.holdDays!==10||raw.version!==3))fail('POLICY_UNAPPROVED',503);
+  if(raw.scheduleEffectiveFrom!==undefined&&raw.scheduleMode!=='fixed-calendar-days-v1')fail('POLICY_UNAPPROVED',503);
   if(!require('./calendar').validDate(raw.feesVerifiedThrough))fail('FEE_SCHEDULE_REVIEW_REQUIRED',503);
  }
  const copy=JSON.parse(JSON.stringify(raw));delete copy.digest;

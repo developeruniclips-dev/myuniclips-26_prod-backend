@@ -1,0 +1,36 @@
+{
+  "version": 3,
+  "ownerApproved": true,
+  "minimumMinor": 0,
+  "holdDays": 10,
+  "frequency": "twice-monthly",
+  "timezone": "Africa/Lagos",
+  "feeBearer": "platform",
+  "refundReserveBps": 0,
+  "postPayoutRefundLoss": "platform",
+  "automaticInclusion": true,
+  "automaticDisbursement": false,
+  "approvalReference": "OWNER-PERMANENT-NG-10-25-2026-12-30",
+  "feeReserveMinor": 0,
+  "feesVerifiedThrough": "2027-06-30",
+  "calendar": {
+    "version": "NG-NATIONAL-NOV-DEC-2026-REVIEWED-20261208",
+    "coverageFrom": "2026-11-01",
+    "coverageThrough": "2026-12-31",
+    "approvalReference": "OWNER-PAYOUT-ENABLEMENT-2026-12-08-OFFICIAL-CALENDAR",
+    "holidays": [
+      {
+        "date": "2026-12-25",
+        "name": "Christmas Day",
+        "source": "https://nigeriahcottawa.ca/public-holidays/"
+      },
+      {
+        "date": "2026-12-26",
+        "name": "Boxing Day",
+        "source": "https://nigeriahcottawa.ca/public-holidays/"
+      }
+    ]
+  },
+  "scheduleMode": "fixed-calendar-days-v1",
+  "scheduleEffectiveFrom": "2027-01-01"
+}
