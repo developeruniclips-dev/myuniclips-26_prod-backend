@@ -6,6 +6,15 @@ const { authorizeRoles } = require('../middleware/roles');
 
 const scholarSubjectRouter = Router();
 
+scholarSubjectRouter.get('/promotion',authMiddleware,authorizeRoles('Scholar'),async(req,res)=>{
+ try{res.set('Cache-Control','no-store');const {pool}=require('../config/db');res.json({courses:await require('../services/coursePromotion').promotionCourses(pool,req.user.id)});}
+ catch(e){res.status(e.status||500).json({message:e.status?e.message:'Unable to load promotional courses. Please try again.'});}
+});
+scholarSubjectRouter.get('/promotion/:subjectId',authMiddleware,authorizeRoles('Scholar'),async(req,res)=>{
+ try{res.set('Cache-Control','no-store');const {pool}=require('../config/db');const [course]=await require('../services/coursePromotion').promotionCourses(pool,req.user.id,req.params.subjectId);res.json({course});}
+ catch(e){res.status(e.status||500).json({message:e.status?e.message:'Unable to load promotional course. Please try again.'});}
+});
+
 scholarSubjectRouter.get('/available', authMiddleware, authorizeRoles('Scholar'), async (req, res) => {
     try {
         const { pool } = require('../config/db');
